@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Level 3 compensating control: GitHub Free cannot protect `main` on private
+# repositories, so direct pushes and deletions of `main` are refused locally and
+# every other push must pass ./scripts/verify.sh first. See docs/engineering/SECURITY.md.
+set -euo pipefail
+
+readonly protected_ref="refs/heads/main"
+
+head_sha="$(git rev-parse HEAD)"
+updates=0
+
+while read -r local_ref local_sha remote_ref _remote_sha; do
+  if [[ "$remote_ref" == "$protected_ref" ]]; then
+    echo "pre-push: BLOCKED push or deletion of ${protected_ref}." >&2
+    echo "pre-push: push a work branch and open a pull request instead." >&2
+    exit 1
+  fi
+  if [[ "$local_sha" =~ ^0+$ ]]; then
+    continue
+  fi
+  if [[ "$local_sha" != "$head_sha" ]]; then
+    echo "pre-push: BLOCKED ${local_ref} (${local_sha}) is not HEAD (${head_sha})." >&2
+    echo "pre-push: check out the branch being pushed so verify.sh tests it." >&2
+    exit 1
+  fi
+  updates=$((updates + 1))
+done
+
+if ((updates == 0)); then
+  exit 0
+fi
+
+if [[ -n "$(git status --porcelain)" ]]; then
+  echo "pre-push: BLOCKED working tree is not clean; commit or stash changes first." >&2
+  exit 1
+fi
+
+echo "pre-push: running ./scripts/verify.sh on ${head_sha}" >&2
+"$(git rev-parse --show-toplevel)/scripts/verify.sh"
