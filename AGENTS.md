@@ -1,0 +1,66 @@
+# AGENTS.md
+
+Operating rules for AI coding agents working in this repository.
+
+## Purpose
+
+Phase 1 Engineering Harness of the AI Engineering Operating System: deterministic
+environment, quality gates and source-of-truth documentation. No product features yet.
+
+## Layout
+
+- `src/harness/` - typed package (`__version__`, `AutonomyLevel`, `requires_human_approval`)
+- `tests/unit/` - unit tests (pytest, `--import-mode=importlib`)
+- `scripts/verify.sh` - the only supported way to run quality gates
+- `.github/workflows/ci.yml` - CI, runs `scripts/verify.sh`
+- `docs/` - PRD, architecture, ADRs, quality gates, security, plans
+
+## Commands
+
+```bash
+uv sync --locked                  # install exact locked environment
+./scripts/verify.sh               # lint, format check, mypy --strict, pytest
+uv add --dev <pkg>                # add a dev dependency (updates uv.lock)
+uv run pytest tests/unit -k name  # run a subset of tests
+```
+
+Behind a TLS-intercepting proxy, add `--system-certs` to uv commands that hit the network.
+
+## Definition of done
+
+1. `./scripts/verify.sh` exits 0.
+2. New behaviour has tests; public functions are fully typed.
+3. Docs in `docs/` are updated when behaviour or policy changes.
+4. No placeholder markers left in code or docs.
+
+## Autonomy levels
+
+| Level | Name | Human approval |
+|---|---|---|
+| 0 | READ_ONLY | No |
+| 1 | SUGGEST | No |
+| 2 | EXECUTE_LOCAL | No |
+| 3 | EXTERNAL_SIDE_EFFECTS | **Yes** |
+
+`requires_human_approval(level)` encodes this table. `git push`, publishing, deploying
+and calling external services are Level 3.
+
+## Rules
+
+- Python 3.12, managed only by uv. Never use `pip install` directly.
+- Keep `[tool.uv] exclude-newer` at least 7 days in the past; do not loosen it to
+  pull a fresh release.
+- No AI provider SDKs or LLM client libraries in Phase 1.
+- Pin every GitHub Action to a full commit SHA with a version comment.
+- Never modify `git config` (local or global); pass identity with `git -c` per commit.
+- Never use `--force`, `--no-verify`, `git reset --hard` or `rm -rf` without explicit
+  human approval.
+- Never commit secrets; `.env*` files are ignored.
+
+## References
+
+- `docs/product/PRD.md`
+- `docs/architecture/SYSTEM_ARCHITECTURE.md`
+- `docs/architecture/ADR/0001-engineering-harness.md`
+- `docs/engineering/QUALITY_GATES.md`
+- `docs/engineering/SECURITY.md`
