@@ -12,14 +12,17 @@ environment, quality gates and source-of-truth documentation. No product feature
 - `src/harness/` - typed package (`__version__`, `AutonomyLevel`, `requires_human_approval`)
 - `tests/unit/` - unit tests (pytest, `--import-mode=importlib`)
 - `scripts/verify.sh` - the only supported way to run quality gates
+- `scripts/install-hooks.sh` - enables versioned hooks (`core.hooksPath=.githooks`)
+- `.githooks/pre-push` - blocks pushes/deletions of `main`, runs `verify.sh` otherwise
 - `.github/workflows/ci.yml` - CI, runs `scripts/verify.sh`
 - `docs/` - PRD, architecture, ADRs, quality gates, security, plans
 
 ## Commands
 
 ```bash
+./scripts/install-hooks.sh        # once per clone: activate the pre-push guardrail
 uv sync --locked                  # install exact locked environment
-./scripts/verify.sh               # lint, format check, mypy --strict, pytest
+./scripts/verify.sh               # interpreter check, lint, format, mypy, pytest
 uv add --dev <pkg>                # add a dev dependency (updates uv.lock)
 uv run pytest tests/unit -k name  # run a subset of tests
 ```
@@ -47,12 +50,15 @@ and calling external services are Level 3.
 
 ## Rules
 
-- Python 3.12, managed only by uv. Never use `pip install` directly.
+- Python exactly 3.12.16 (`.python-version`), uv-managed only
+  (`UV_PYTHON_PREFERENCE=only-managed`) locally and in CI. Never use `pip install`.
+- Never push to `main`: push a work branch, open a PR, wait for `Quality gates`.
 - Keep `[tool.uv] exclude-newer` at least 7 days in the past; do not loosen it to
   pull a fresh release.
 - No AI provider SDKs or LLM client libraries in Phase 1.
 - Pin every GitHub Action to a full commit SHA with a version comment.
-- Never modify `git config` (local or global); pass identity with `git -c` per commit.
+- Never modify `git config` (local or global) except `core.hooksPath` via
+  `scripts/install-hooks.sh`; pass identity with `git -c` per commit.
 - Never use `--force`, `--no-verify`, `git reset --hard` or `rm -rf` without explicit
   human approval.
 - Never commit secrets; `.env*` files are ignored.

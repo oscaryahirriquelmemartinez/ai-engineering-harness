@@ -6,14 +6,18 @@ automated quality gates and source-of-truth documentation that every later phase
 ## Requirements
 
 - [uv](https://docs.astral.sh/uv/) 0.13.x (CI pins 0.13.9)
-- Python 3.12 (installed automatically by uv from `.python-version`)
+- Python 3.12.16, uv-managed (installed automatically by uv from `.python-version`)
 
 ## Quick start
 
 ```bash
-uv sync --locked        # create .venv from uv.lock
-./scripts/verify.sh     # run every quality gate
+./scripts/install-hooks.sh  # enable the versioned pre-push guardrail
+uv sync --locked            # create .venv from uv.lock
+./scripts/verify.sh         # run every quality gate
 ```
+
+Changes reach `main` only through pull requests; see
+[docs/engineering/SECURITY.md](docs/engineering/SECURITY.md#protection-of-main).
 
 ## Repository layout
 
@@ -22,6 +26,8 @@ uv sync --locked        # create .venv from uv.lock
 | `src/harness/` | Typed Python package (`AutonomyLevel`, `requires_human_approval`) |
 | `tests/unit/` | Fast, isolated unit tests |
 | `scripts/verify.sh` | Single entry point for all quality gates (local and CI) |
+| `scripts/install-hooks.sh` | Points `core.hooksPath` at `.githooks/` |
+| `.githooks/pre-push` | Blocks pushes to `main`; runs `verify.sh` before other pushes |
 | `.github/workflows/ci.yml` | CI pipeline running `scripts/verify.sh` |
 | `docs/product/` | Product requirements |
 | `docs/architecture/` | System architecture and ADRs |

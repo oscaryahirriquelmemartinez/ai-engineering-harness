@@ -8,19 +8,23 @@ the script exits 0.
 | Order | Gate | Command | Fails when |
 |---|---|---|---|
 | 0 | Lockfile | `UV_LOCKED=1` | `uv.lock` is out of date with `pyproject.toml` |
+| 0 | Interpreter | `uv run python --version` (`UV_PYTHON_PREFERENCE=only-managed`) | Version differs from `.python-version` (`3.12.16`) |
+| 0 | Shell syntax | `bash -n` on `verify.sh`, `install-hooks.sh`, `.githooks/pre-push` | Any script has a syntax error |
 | 1 | Lint | `uv run ruff check .` | Any enabled ruff rule is violated |
 | 2 | Format | `uv run ruff format --check .` | Any file is not ruff-formatted |
 | 3 | Types | `uv run mypy` | Any strict-mode type error in `src` or `tests` |
 | 4 | Tests | `uv run pytest -v` | Any test fails, errors, emits a warning or an xfail passes |
 
-The script uses `set -euo pipefail`, so the first failing gate stops execution.
+The script uses `set -euo pipefail`, so the first failing gate stops execution. The same
+script runs in CI and in `.githooks/pre-push` before every work-branch push.
 
 ## Configuration
 
 All configuration lives in `pyproject.toml`:
 
 - **ruff:** line length 100, target `py312`, rules
-  `E, W, F, I, B, UP, SIM, N, S, C4, PT, RUF, PL`; `S101` (assert) allowed in `tests/`.
+  `E, W, F, I, B, UP, SIM, N, S, C4, PT, RUF, PL`; `S101` (assert) and `S603`
+  (subprocess with fixed arguments, used by the hook tests) allowed in `tests/`.
 - **mypy:** `strict = true`, `warn_unreachable = true`, `files = ["src", "tests"]`.
 - **pytest:** `--strict-markers`, `--strict-config`, `--import-mode=importlib`,
   `filterwarnings = ["error"]`, `xfail_strict = true`.
