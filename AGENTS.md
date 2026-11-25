@@ -4,8 +4,9 @@ Operating rules for AI coding agents working in this repository.
 
 ## Purpose
 
-Phase 1 Engineering Harness of the AI Engineering Operating System: deterministic
-environment, quality gates and source-of-truth documentation. No product features yet.
+Engineering Harness of the AI Engineering Operating System. Phase 1 (bootstrap) is complete;
+Phase 2 is a read-only repository audit (Level 1); Phase 3 code waits for an approved
+backlog. Roadmap: `docs/product/PRD.md`.
 
 ## Layout
 
@@ -70,3 +71,4 @@ and calling external services are Level 3.
 - `docs/architecture/ADR/0001-engineering-harness.md`
 - `docs/engineering/QUALITY_GATES.md`
 - `docs/engineering/SECURITY.md`
+- `docs/audit/audit.md` (Phase 2 verdicts and ordered Phase 3 backlog)
