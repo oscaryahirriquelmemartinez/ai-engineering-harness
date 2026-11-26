@@ -48,3 +48,15 @@ locally and in CI.
 - `scripts/verify.sh` exits 0 on a clean checkout.
 - CI is green on `main`.
 - `AGENTS.md` stays at or below 80 lines.
+
+## Roadmap
+
+The sections above define Phase 1. The project follows this canonical three-phase roadmap:
+
+| Phase | Status | Autonomy | Scope | Exit criterion |
+|---|---|---|---|---|
+| 1. Harness bootstrap | Complete (`main` at `0aa11f2`) | Level 2 locally, Level 3 push with human approval | Deterministic environment, quality gates, source-of-truth docs, `pre-push` guardrail | FR-1 to FR-5 met; `Quality gates` green on `main` |
+| 2. Repository audit | Current | Level 1 (read-only inspection and report) | Audit 16 initial candidates + 2 authorized addenda = 18 repositories evaluated with the 10-dimension weighted matrix; produce Adopt / Adapt / Discard verdicts in [`docs/audit/audit.md`](../audit/audit.md); no code in `src/` | Human approval of the audit and its ordered Phase 3 backlog |
+| 3. Iterative construction | Pending backlog approval | Level 2 to 3 | Integrate one approved backlog item at a time (policy as code, loop with persistent state, independent reviewer, ...) in an isolated branch or worktree, each with its own ADR and PR | Per item: ADR accepted, `Quality gates` green, PR merged by a human |
+
+No Phase 3 code is written before the Phase 2 backlog is approved.
