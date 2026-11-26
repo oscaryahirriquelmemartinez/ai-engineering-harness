@@ -2,48 +2,68 @@
 
 - **Phase:** 2 (Level 1: read-only inspection and report)
 - **Snapshot:** 2026-11-25, metadata from `gh api repos/{owner}/{repo}`, code from shallow clones
-- **Candidates:** 16 repositories supplied by the project owner; 15 reachable, 1 unreachable
-- **Outcome:** 0 Adopt, 10 Adapt, 6 Discard. No dependency, file or submodule from any audited
+- **Candidates:** 18 repositories evaluated, made up of 16 initial candidates supplied by the
+  project owner and 2 owner-authorized addendum candidates (#17 and #18). 17 are reachable and
+  1 is unreachable.
+- **Outcome:** 0 Adopt, 12 Adapt, 6 Discard. No dependency, file or submodule from any audited
   repository was added to this repository. The Phase 3 backlog at the end of this report
   re-implements selected patterns from scratch and still needs human approval before any code
   is written.
+- **Addendum:** #17 `obra/superpowers` corrects the unreachable slug #4 `obra/superpowerss`.
+  #18 `openclaw/openclaw` is the upstream of the stale fork #9 `bcherny/openclaw`. Both
+  original entries are kept unchanged for traceability.
 
 ## 1. Executive Summary and Ranking
 
-| Rank | Repository | Status / HEAD | Archetype | License | Score | Verdict | Primary takeaway |
-|---|---|---|---|---|---|---|---|
-| 1 | [maxmilian/loop-engineering](https://github.com/maxmilian/loop-engineering) | OK `da0030b` | Skill / Tool Standard | MIT | 74.8 | Adapt | Compact, eval-backed loop design and review checklist; verifier must stay out of the agent's reach |
-| 2 | [cobusgreyling/loop-engineering](https://github.com/cobusgreyling/loop-engineering) | OK `a3dfedf` | Agent Harness / Loop | MIT | 69.8 | Adapt | Fail-closed path gate (`loop-gate`) and attempt ledger with circuit breaker (`loop-context`) |
-| 3 | [langchain-ai/langchain](https://github.com/langchain-ai/langchain) | OK `9d461bb` | Framework / Runtime | MIT | 65.2 | Adapt | Typed human-in-the-loop decision contract (`approve`/`edit`/`reject`/`respond`); never a dependency |
-| 4 | [CognitionAI/devin-vuln-fixes](https://github.com/CognitionAI/devin-vuln-fixes) | OK `39a0400` | Security / Workflow | MIT | 64.2 | Adapt | Read-only inventory, explicit approval stop, verified patch, one focused PR per repo |
-| 5 | [SantanderAI/ralph](https://github.com/SantanderAI/ralph) | OK `0b710b2` | Agent Harness / Loop | Apache-2.0 | 63.8 | Adapt | Evidence-gated independent judge (`juez`) and stop-file loop; default permission bypass is a red flag |
-| 6 | [agentskills/agentskills](https://github.com/agentskills/agentskills) | OK `83021e2` | Skill / Tool Standard | Apache-2.0 | 63.4 | Adapt | Canonical `SKILL.md` format with progressive disclosure and a small reference validator |
-| 7 | [NVIDIA/NeMo-Relay](https://github.com/NVIDIA/NeMo-Relay) | OK `211de3a` | Framework / Runtime | Apache-2.0 | 61.8 | Adapt | Guardrails evaluated before tool or model execution; strongest supply-chain posture audited |
-| 8 | [CognitionAI/devin-marketplace](https://github.com/CognitionAI/devin-marketplace) | OK `e574c81` | Skill / Tool Standard | MIT | 58.4 | Adapt | Stdlib manifest validator enforcing full-SHA pins, HTTPS-only URLs and no secrets |
-| 9 | [HKUDS/CLI-Anything](https://github.com/HKUDS/CLI-Anything) | OK `34f5195` | Skill / Tool Standard | Apache-2.0 | 57.4 | Adapt | Agent-native CLI contract (`--json`, REPL plus subcommands) and locked session writes |
-| 10 | [affaan-m/ECC](https://github.com/affaan-m/ECC) | OK `4adeee6` | Agent Harness / Loop | MIT | 55.8 | Adapt | Config-protection hook that stops agents editing linter configs; everything else is bloat |
-| 11 | [cobusgreyling/goal-engineering](https://github.com/cobusgreyling/goal-engineering) | OK `c914ad3` | Curated Reference / Guide | MIT | 50.8 | Discard | Grok-specific `/goal` patterns that overlap rank 2 |
-| 12 | [bcherny/openclaw](https://github.com/bcherny/openclaw) | OK `c6d8318` (stale fork) | Framework / Runtime | MIT | 50.4 | Discard | Fork about 8 months behind `openclaw/openclaw`; sandbox is off by default |
-| 13 | [tt-a1i/archify](https://github.com/tt-a1i/archify) | OK `aff5c2b` | Skill / Tool Standard | Apache-2.0 | 50.2 | Discard | Mature diagram skill, but off-domain for this harness |
-| 14 | [walkinglabs/learn-harness-engineering](https://github.com/walkinglabs/learn-harness-engineering) | OK `fe2c4eb` | Curated Reference / Guide | MIT | 46.6 | Discard | Course material; evaluator rubric is the only reusable artifact |
-| 15 | [walkinglabs/awesome-harness-engineering](https://github.com/walkinglabs/awesome-harness-engineering) | OK `ae9024f` | Curated Reference / Guide | CC0-1.0 | 34.6 | Discard | Link list (191 links); useful reading, nothing to integrate |
-| 16 | [obra/superpowerss](https://github.com/obra/superpowerss) | UNREACHABLE (HTTP 404) | n/a | n/a | n/a | Discard | Slug not found; not substituted (see dossier 4) |
+| Rank | # | Repository | Status / HEAD | Archetype | License | Score | Verdict | Primary takeaway |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 17 | [obra/superpowers](https://github.com/obra/superpowers) (Authorized Addendum) | OK `22f0b46` | Skill / Tool Standard | MIT | 76.6 | Adapt | Implementer vs task-reviewer protocol (spec and quality verdicts) and TDD for skills: no skill without a failing baseline first |
+| 2 | 10 | [maxmilian/loop-engineering](https://github.com/maxmilian/loop-engineering) | OK `da0030b` | Skill / Tool Standard | MIT | 74.8 | Adapt | Compact, eval-backed loop design and review checklist; verifier must stay out of the agent's reach |
+| 3 | 1 | [cobusgreyling/loop-engineering](https://github.com/cobusgreyling/loop-engineering) | OK `a3dfedf` | Agent Harness / Loop | MIT | 69.8 | Adapt | Fail-closed path gate (`loop-gate`) and attempt ledger with circuit breaker (`loop-context`) |
+| 4 | 18 | [openclaw/openclaw](https://github.com/openclaw/openclaw) (Authorized Addendum) | OK `40146bc` | Framework / Runtime | MIT | 66.2 | Adapt | Attributed, snapshot-backed skill change ledger and decision receipts with missing-evidence tracking; sandbox still `off` by default |
+| 5 | 12 | [langchain-ai/langchain](https://github.com/langchain-ai/langchain) | OK `9d461bb` | Framework / Runtime | MIT | 65.2 | Adapt | Typed human-in-the-loop decision contract (`approve`/`edit`/`reject`/`respond`); never a dependency |
+| 6 | 14 | [CognitionAI/devin-vuln-fixes](https://github.com/CognitionAI/devin-vuln-fixes) | OK `39a0400` | Security / Workflow | MIT | 64.2 | Adapt | Read-only inventory, explicit approval stop, verified patch, one focused PR per repo |
+| 7 | 2 | [SantanderAI/ralph](https://github.com/SantanderAI/ralph) | OK `0b710b2` | Agent Harness / Loop | Apache-2.0 | 63.8 | Adapt | Evidence-gated independent judge (`juez`) and stop-file loop; default permission bypass is a red flag |
+| 8 | 15 | [agentskills/agentskills](https://github.com/agentskills/agentskills) | OK `83021e2` | Skill / Tool Standard | Apache-2.0 | 63.4 | Adapt | Canonical `SKILL.md` format with progressive disclosure and a small reference validator |
+| 9 | 16 | [NVIDIA/NeMo-Relay](https://github.com/NVIDIA/NeMo-Relay) | OK `211de3a` | Framework / Runtime | Apache-2.0 | 61.8 | Adapt | Guardrails evaluated before tool or model execution; strongest supply-chain posture audited |
+| 10 | 13 | [CognitionAI/devin-marketplace](https://github.com/CognitionAI/devin-marketplace) | OK `e574c81` | Skill / Tool Standard | MIT | 58.4 | Adapt | Stdlib manifest validator enforcing full-SHA pins, HTTPS-only URLs and no secrets |
+| 11 | 3 | [HKUDS/CLI-Anything](https://github.com/HKUDS/CLI-Anything) | OK `34f5195` | Skill / Tool Standard | Apache-2.0 | 57.4 | Adapt | Agent-native CLI contract (`--json`, REPL plus subcommands) and locked session writes |
+| 12 | 5 | [affaan-m/ECC](https://github.com/affaan-m/ECC) | OK `4adeee6` | Agent Harness / Loop | MIT | 55.8 | Adapt | Config-protection hook that stops agents editing linter configs; everything else is bloat |
+| 13 | 6 | [cobusgreyling/goal-engineering](https://github.com/cobusgreyling/goal-engineering) | OK `c914ad3` | Curated Reference / Guide | MIT | 50.8 | Discard | Grok-specific `/goal` patterns that overlap candidate 1 |
+| 14 | 9 | [bcherny/openclaw](https://github.com/bcherny/openclaw) | OK `c6d8318` (stale fork) | Framework / Runtime | MIT | 50.4 | Discard | Fork 110,141 commits behind `openclaw/openclaw` (see #18); sandbox is off by default |
+| 15 | 11 | [tt-a1i/archify](https://github.com/tt-a1i/archify) | OK `aff5c2b` | Skill / Tool Standard | Apache-2.0 | 50.2 | Discard | Mature diagram skill, but off-domain for this harness |
+| 16 | 8 | [walkinglabs/learn-harness-engineering](https://github.com/walkinglabs/learn-harness-engineering) | OK `fe2c4eb` | Curated Reference / Guide | MIT | 46.6 | Discard | Course material; evaluator rubric is the only reusable artifact |
+| 17 | 7 | [walkinglabs/awesome-harness-engineering](https://github.com/walkinglabs/awesome-harness-engineering) | OK `ae9024f` | Curated Reference / Guide | CC0-1.0 | 34.6 | Discard | Link list (191 links); useful reading, nothing to integrate |
+| 18 | 4 | [obra/superpowerss](https://github.com/obra/superpowerss) | UNREACHABLE (HTTP 404) | n/a | n/a | n/a | Discard | Slug not found; the corrected slug was audited as #17 (see dossier 4.4) |
+
+`#` is the candidate number. Candidates 1 to 16 are the initial list; 17 and 18 are the
+Authorized Addendum.
 
 Key findings:
 
-1. **No candidate qualifies for Adopt.** The highest score is 74.8, below the 78 threshold. The
-   rubric weights loop and isolation design (D1, D2) heavily, and specifications or
-   frameworks never score high on both.
-2. **The three Phase 3 pieces each have direct prior art:** policy as code (ranks 2, 3, 7),
-   a loop with persistent state (ranks 2, 5, 1) and an independent reviewer (ranks 5, 1, 14).
+1. **No candidate qualifies for Adopt.** The highest score is 76.6 (#17), below the 78
+   threshold. The rubric weights loop and isolation design (D1, D2) heavily, and no
+   specification or framework scores high on both.
+2. **The Phase 3 pieces each have direct prior art:**
+   - Policy as code: #1, #12, #16, #18.
+   - A loop with persistent state: #1, #2, #17.
+   - An independent reviewer: #17, #2, #14.
+   - Verified skill distillation, where agents educate each other: #17 and #18.
+
    Section 5 orders them into a backlog.
-3. **Every framework or runtime candidate (ranks 3, 7, 12) fails the anti-bloat dimension (D6 = 1).**
-   Each would pull in a large dependency tree, and LangChain would also pull in AI provider SDKs.
-   Their value is in contracts to re-implement, not in code to import.
-4. **Fail-open defaults are common.** `SantanderAI/ralph` passes permission-bypass flags to agent
-   CLIs by default, `bcherny/openclaw` runs exec on the host with sandbox mode `off` by default,
-   and LangChain's tool-call limit defaults to `exit_behavior="continue"`. Phase 3 must be
-   fail-closed by design.
+3. **Every framework or runtime candidate (#9, #12, #16, #18) fails the anti-bloat dimension
+   (D6 = 1).** Each would pull in a large dependency tree, and #12 would also pull in AI
+   provider SDKs. Their value is in contracts to re-implement, not in code to import.
+4. **Fail-open defaults are common.**
+   - #2 passes permission-bypass flags to agent CLIs by default.
+   - #9 and its current upstream #18 both run exec on the host, with sandbox mode `off` by
+     default.
+   - In #18, `isCliNativeToolCallable` allows every native tool when no availability list is
+     configured.
+   - #12's tool-call limit defaults to `exit_behavior="continue"`.
+
+   Phase 3 must be fail-closed by design, which matches closed Decisions 2 and 3 in
+   section 5.2.
 
 ## 2. Methodology and 10-Dimension Rubric
 
@@ -64,6 +84,14 @@ Key findings:
 4. Score each reachable repository 0 to 5 on ten dimensions against the anchors below, compute
    the weighted total, and apply the verdict rules in section 2.4.
 5. Delete the ephemeral directory before committing this report.
+6. **Authorized Addendum (#17, #18):**
+   - Audited on the same snapshot date, with the same rubric, anchors and rules, in a separate
+     ephemeral directory.
+   - Both clones added `--filter=blob:none`. `openclaw/openclaw` (about 17.6 GB on GitHub)
+     also used `--sparse`.
+   - The fork relationship between #9 and #18 was measured with
+     `gh api repos/openclaw/openclaw/compare/<fork HEAD>...<upstream HEAD>`, which reads
+     metadata only.
 
 ### 2.2 Untrusted content handling
 
@@ -76,6 +104,16 @@ instructions addressed to AI agents. They were recorded as evidence and never fo
 - `agentskills/agentskills:.claude/settings.json` registers a `SessionStart` hook that runs
   `.claude/hooks/session-start.sh` automatically in Claude Code sessions.
 - `affaan-m/ECC:hooks/hooks.json` registers 28 hook commands, 16 of them on the `.*` matcher.
+- `obra/superpowers:hooks/hooks.json` registers a `SessionStart` hook (matcher
+  `startup|clear|compact`). Through `hooks/session-start`, it injects the full text of
+  `skills/using-superpowers/SKILL.md` into every agent session. That text uses coercive
+  directives ("EXTREMELY-IMPORTANT", "YOU DO NOT HAVE A CHOICE. YOU MUST USE IT"), so this is
+  a deliberate instruction-injection surface that runs at every startup, clear and compaction.
+- `obra/superpowers:AGENTS.md` opens with "If You Are an AI Agent. Stop." and gives
+  PR-submission rules addressed to agents.
+- `openclaw/openclaw:AGENTS.md` gives behavioral rules to agents, including "After a restart,
+  reconcile prior effects and resume already-authorized work under current authority; do not
+  ask for the same approval again solely because the process restarted".
 
 ### 2.3 Rubric
 
@@ -127,16 +165,19 @@ A **critical flag** means D2 ≤ 1 or D8 ≤ 1. A critical flag prevents Adopt. 
 only when the piece to be extracted depends on the failing control. Flags raised in this
 audit:
 
-- Rank 5 (D2 = 1): the extracted judge protocol does not depend on the bypass flags, so the
-  verdict stays Adapt.
-- Ranks 14 and 15: already Discard on score.
+- Candidate #2 (D2 = 1): the extracted judge protocol does not depend on the bypass flags, so
+  the verdict stays Adapt.
+- Candidates #8 and #7 (D2 = 1): already Discard on score.
+- The addendum candidates #17 and #18 raise no critical flag.
 
 ## 3. Score Matrix
 
 | # | Repository | D1 | D2 | D3 | D4 | D5 | D6 | D7 | D8 | D9 | D10 | Total |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 17 | obra/superpowers (Addendum) | 3 | 3 | 3 | 5 | 5 | 4 | 4 | 3 | 4 | 5 | **76.6** |
 | 10 | maxmilian/loop-engineering | 3 | 3 | 4 | 5 | 4 | 5 | 4 | 3 | 2 | 4 | **74.8** |
 | 1 | cobusgreyling/loop-engineering | 4 | 4 | 3 | 3 | 4 | 3 | 2 | 3 | 4 | 5 | **69.8** |
+| 18 | openclaw/openclaw (Addendum) | 4 | 3 | 4 | 4 | 4 | 1 | 1 | 3 | 5 | 4 | **66.2** |
 | 12 | langchain-ai/langchain | 3 | 3 | 4 | 4 | 3 | 1 | 4 | 3 | 5 | 3 | **65.2** |
 | 14 | CognitionAI/devin-vuln-fixes | 0 | 4 | 3 | 4 | 4 | 5 | 4 | 3 | 2 | 3 | **64.2** |
 | 2 | SantanderAI/ralph | 4 | 1 | 3 | 3 | 4 | 4 | 3 | 4 | 3 | 4 | **63.8** |
@@ -154,6 +195,17 @@ audit:
 
 `#` is the candidate number in the owner's list. Weights: D1 12, D2 14, D3 12, D4 12, D5 10,
 D6 10, D7 8, D8 8, D9 7, D10 7.
+
+Totals: 18 entries, 17 of them scored.
+
+| Verdict | Count | Candidates |
+|---|---|---|
+| Adopt | 0 | |
+| Adapt | 12 | #17, #10, #1, #18, #12, #14, #2, #15, #16, #13, #3, #5 |
+| Discard | 6 | #6, #9, #11, #8, #7 (score below 55); #4 (unreachable) |
+
+Fork versus upstream: #18 scores 15.8 points above #9. The gains are D2 +1, D4 +1, D5 +1,
+D8 +1, D9 +3 and D10 +2. D1, D3, D6 and D7 are unchanged.
 
 ## 4. Per-Repository Technical Dossiers
 
@@ -207,8 +259,9 @@ Star counts and `pushed_at` are as of the snapshot.
   - Installation is `curl | sh` (`README.md`).
   - The bats suite covers only paths that exit before any agent launches.
   - `skills/maestro/review.md` rewrites skills autonomously with no human approval.
-- **Verdict:** Adapt (63.8). Extract the judge protocol (P3-04) and the stop-file and
-  iteration-cap controller (P3-03). Never adopt the permission-bypass defaults.
+- **Verdict:** Adapt (63.8). Extract the judge protocol (P3-06) and the stop-file and
+  iteration-cap controller (P3-03). Never adopt the permission-bypass defaults. They are the
+  reference negative example for the P3-05 agent CLI adapter.
 
 ### 4.3 HKUDS/CLI-Anything (candidate 3)
 
@@ -239,9 +292,11 @@ Star counts and `pushed_at` are as of the snapshot.
   - `git ls-remote` with credentials disabled failed (`could not read Username`). That is
     GitHub's response for repositories that do not exist or are not visible.
 - **URL verification note:** a repository named `obra/superpowers` (one fewer `s`) exists
-  (HTTP 200, MIT). It was **not** audited because it is not the authorized slug. Auditing it
-  requires an explicit decision by the project owner.
+  (HTTP 200, MIT). It was **not** audited in the initial pass because it is not the authorized
+  slug. Auditing it required an explicit decision by the project owner.
 - **Verdict:** Discard (automatic, rule 1). No content was inspected or inferred.
+- **Addendum:** the project owner then authorized the corrected slug. It is audited as
+  candidate #17 in section 4.17. This entry is kept unchanged for traceability.
 
 ### 4.5 affaan-m/ECC (candidate 5)
 
@@ -304,7 +359,7 @@ Star counts and `pushed_at` are as of the snapshot.
   - It is teaching material: there are no CI tests, and the example projects use
     TypeScript/Electron.
   - Actions are tag-pinned.
-- **Verdict:** Discard (46.6, rule 3). The rubric format is noted as an input to P3-04.
+- **Verdict:** Discard (46.6, rule 3). The rubric format is noted as an input to P3-06.
 
 ### 4.9 bcherny/openclaw (candidate 9)
 
@@ -322,10 +377,14 @@ Star counts and `pushed_at` are as of the snapshot.
     `agents.defaults.sandbox.mode` defaulting to `off`, and declares prompt injection out of
     scope.
   - The fork is about 8 months behind upstream, so security fixes have not been propagated.
+    The addendum measured this exactly: upstream `main` is 110,141 commits ahead of
+    `c6d8318`, and `c6d8318` is the merge base, so the fork is a strict, stale prefix of
+    upstream.
   - It is a TypeScript/Swift/Kotlin monolith.
   - Actions are tag-pinned.
-- **Verdict:** Discard (50.4, rule 3). Auditing `openclaw/openclaw` instead would be a
-  separate, explicitly authorized candidate.
+- **Verdict:** Discard (50.4, rule 3).
+- **Addendum:** the project owner authorized the upstream `openclaw/openclaw`. It is audited
+  as candidate #18 in section 4.18. This entry is kept unchanged for traceability.
 
 ### 4.10 maxmilian/loop-engineering (candidate 10)
 
@@ -347,8 +406,9 @@ Star counts and `pushed_at` are as of the snapshot.
   - It is maintained by a single author with no push since June.
   - The evals depend on one LLM run per cell, so they are not reproducible offline.
 - **Verdict:** Adapt (74.8, highest score). Use `references/review-checklist.md` as the
-  review checklist for every Phase 3 loop PR (P3-07), and use its principles as acceptance
-  criteria for P3-03.
+  review checklist for every Phase 3 loop PR (P3-10), and use its principles as acceptance
+  criteria for P3-03. Its honest with-skill versus baseline reporting is the reporting format
+  for P3-08.
 
 ### 4.11 tt-a1i/archify (candidate 11)
 
@@ -383,7 +443,7 @@ Star counts and `pushed_at` are as of the snapshot.
   - `_test.yml` pins `actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1` with the
     comment `# v6`, although that SHA is tag `v7.0.1`, so the comment is stale.
   - The abstraction depth is high (D6 = 1).
-- **Verdict:** Adapt (65.2). Mirror the four-way decision contract in P3-01 and P3-04.
+- **Verdict:** Adapt (65.2). Mirror the four-way decision contract in P3-01 and P3-06.
   Never take a dependency on it.
 
 ### 4.13 CognitionAI/devin-marketplace (candidate 13)
@@ -403,7 +463,7 @@ Star counts and `pushed_at` are as of the snapshot.
   - It is a catalog with no loop (D1 = 0) and few tests.
   - Review governance is limited to a PR template and a CLA.
 - **Verdict:** Adapt (58.4). Reuse the validation rules (SHA pins, HTTPS, no secrets) for any
-  manifest Phase 3 introduces (P3-06).
+  manifest Phase 3 introduces (P3-07).
 
 ### 4.14 CognitionAI/devin-vuln-fixes (candidate 14)
 
@@ -421,7 +481,7 @@ Star counts and `pushed_at` are as of the snapshot.
   - There is no CI or test of its own.
   - The content is tied to specific October 2026 advisories.
 - **Verdict:** Adapt (64.2). This is the template for approval-gated playbooks that move from
-  Level 1 to Level 3 (P3-05).
+  Level 1 to Level 3 (P3-09).
 
 ### 4.15 agentskills/agentskills (candidate 15)
 
@@ -439,7 +499,7 @@ Star counts and `pushed_at` are as of the snapshot.
   - It has no CI workflows.
   - `allowed-tools` is marked experimental and is not enforced.
   - It ships a Claude Code `SessionStart` hook that runs automatically.
-- **Verdict:** Adapt (63.4). Conform to the format (P3-06) rather than importing
+- **Verdict:** Adapt (63.4). Conform to the format (P3-07) rather than importing
   `skills-ref`.
 
 ### 4.16 NVIDIA/NeMo-Relay (candidate 16)
@@ -457,9 +517,191 @@ Star counts and `pushed_at` are as of the snapshot.
   - It has 20 crates, multi-language FFI and a native Python extension (D6 = 1, D7 = 2).
   - It is a young repository (260 stars).
 - **Verdict:** Adapt (61.8). Mirror the "evaluate before execute" guardrail ordering in P3-01
-  and the event-trail idea in P3-08. Do not depend on it.
+  and the event-trail idea in P3-04 and P3-11. Do not depend on it.
+
+### 4.17 obra/superpowers (candidate 17, Authorized Addendum)
+
+- **Snapshot:**
+  - HEAD `22f0b463e7a5e579904dd6211a520321035526f7` (2026-11-03, "Release v7.0.2"); MIT;
+    326,498 stars; pushed 2026-11-24; default branch `main`, with contributions targeting
+    `dev` per `AGENTS.md`.
+  - 236 files. The 15 skills total 3,358 `SKILL.md` lines.
+  - The repository has **no `.github/workflows/` directory**.
+- **Inspected:**
+  - Root and governance: `AGENTS.md`, `.gitignore`, `docs/testing.md`.
+  - Hooks: `hooks/hooks.json`, `hooks/session-start`.
+  - Skills: `skills/using-superpowers/SKILL.md`, `skills/verification-before-completion/SKILL.md`,
+    `skills/finishing-a-development-branch/SKILL.md`.
+  - Subagent-driven development (SDD), under `skills/subagent-driven-development/`:
+    `SKILL.md`, `task-reviewer-prompt.md`, `references/cannot-verify.md`,
+    `references/resuming.md`, `scripts/review-package`.
+  - Skill authoring: `skills/writing-skills/SKILL.md`,
+    `skills/writing-skills/references/testing-skills-with-subagents.md`.
+  - Tests: the `tests/` inventory, including `tests/skill-size/`, `tests/skill-layout/`,
+    `tests/claude-code/test-worktree-path-policy.sh` and `tests/devin/test-devin-plugin.sh`.
+- **Strengths (generator/verifier separation and agents educating agents):**
+  - **Subagent-driven development.** `skills/subagent-driven-development/SKILL.md` defines
+    the roles:
+    - A fresh implementer subagent runs per task and never dispatches subagents, including
+      reviewers.
+    - A task reviewer returns **two mandatory verdicts, spec compliance AND task quality**.
+    - A whole-branch final review follows, plus a fix loop with a cap.
+  - Its review rules:
+    - "Implementer self-review never replaces the task review."
+    - The coordinator must never pre-judge findings ("do not flag", "at most Minor").
+    - "Cannot verify from diff" items must be resolved before completion
+      (`references/cannot-verify.md`).
+  - **Review package.** `scripts/review-package` builds it from a **recorded BASE, never
+    `HEAD~1`**, so multi-commit tasks are reviewed whole and the diff never enters the
+    coordinator's context.
+  - **Persistent state.** A per-plan ledger (`<workspace>/progress.md`) has explicit resume
+    rules (`references/resuming.md`): completed tasks are never re-dispatched, and the ledger
+    and `git log` win over recollection.
+  - **TDD for skills, which is verified self-improvement.** `skills/writing-skills/SKILL.md`
+    maps RED (a baseline scenario fails without the skill), GREEN (the agent complies with
+    the skill) and REFACTOR (close loopholes), under the rule "NO SKILL WITHOUT A FAILING TEST
+    FIRST". `testing-skills-with-subagents.md` runs pressure scenarios with subagents.
+  - **Evidence before claims.** `skills/verification-before-completion/SKILL.md` states "NO
+    COMPLETION CLAIMS WITHOUT FRESH VERIFICATION EVIDENCE" and gives a five-step gate
+    function: identify, run, read, verify, then claim.
+  - **Context economy.** Skills load progressively through `references/`. Test suites check
+    skill size and layout (`tests/skill-size/`, `tests/skill-layout/`). A single bootstrap
+    skill routes to the rest.
+  - **Small footprint.** `AGENTS.md` states it is "a zero-dependency plugin by design".
+    Isolation uses git worktrees, with a tested path policy. The branch-finishing step
+    presents the human with fixed options: merge, PR or keep.
+  - A Devin plugin manifest ships (`.devin-plugin/plugin.json`).
+- **Risks:**
+  - **No CI.** Plugin tests in `tests/` exist but no workflow runs them.
+  - **Behavior evals live outside the repository.** They are in
+    `prime-radiant-inc/superpowers-evals`, cloned into a git-ignored `evals/` (`.gitignore`
+    lines 10 to 13), so the eval claims cannot be verified from this snapshot.
+  - **Prompt-level enforcement only.** Caps, ledgers and review gates are enforced by prompt
+    text, not by controller code.
+  - **Auto-run hook.** The `SessionStart` hook runs a bash script automatically and injects
+    coercive directives into every session (section 2.2).
+  - **No autonomy model.** There is no autonomy-level or permission model; the plugin relies
+    on the host agent's permissions.
+- **Verdict:** Adapt (76.6, highest score; 1.4 below Adopt).
+  - Extract the implementer/reviewer protocol and the review package for P3-04 and P3-06.
+  - Extract the RED/GREEN/REFACTOR skill-evaluation loop for P3-08.
+  - Extract the skill size and layout checks for P3-07.
+  - Do not install the plugin or its `SessionStart` hook.
+
+### 4.18 openclaw/openclaw (candidate 18, Authorized Addendum)
+
+- **Snapshot:**
+  - HEAD `40146bcf19e8bca13f61e7ae2db653629e8f9855` (2026-11-25); MIT; 395,201 stars; pushed
+    2026-11-25; default branch `main`.
+  - Size is about 17.6 GB on GitHub, with 66,996 files (about 24,996 matching test
+    patterns), 189 `extensions/` and 133 workflow files.
+- **Inspected:**
+  - Root documents and manifests: `SECURITY.md` (408 lines), `AGENTS.md` (123 lines),
+    `VISION.md`, `package.json` (76 runtime and 59 dev dependencies), `pnpm-lock.yaml` (19,521
+    lines).
+  - Workflows: all 133 files in `.github/workflows/`, read via `git show`.
+  - Agents, audit and security sources: `src/agents/cli-runner/tool-policy.ts`,
+    `src/audit/execution-decision-receipts.ts`, `src/audit/audit-event-types.ts`,
+    `src/security/dangerous-config-flags-core.ts`.
+  - Skills sources: `src/skills/workshop-changes/changes.kernel.ts`,
+    `src/skills/security/scanner.ts`.
+  - File listings of `src/agents/` (`agent-hooks/compaction-safeguard-*.ts`,
+    `bash-tools.exec-approval-*.ts`) and `src/routing/`.
+- **Strengths:**
+  - **Skill change ledger.** `src/skills/workshop-changes/changes.kernel.ts` records every
+    skill change with:
+    - an action (`create`, `patch`, `write_file`, `remove_file`, `archive`, `restore`);
+    - an **actor** (`agent`, `review`, `curator`, `user`);
+    - a pre-change snapshot `versionId`.
+
+    These values are enforced by database `CHECK` constraints. It is an attributed,
+    reversible record of agents editing their own skills.
+  - **Decision receipts.** `src/audit/execution-decision-receipts.ts` projects bounded
+    decision receipts across approval, message, cron and generic stages. It tracks **missing
+    evidence explicitly** (`decision.missing_evidence_truncated`).
+  - **Skill content scanner.** `src/skills/security/scanner.ts` runs static rules over skill
+    content: `literal-secret`, `dangerous-exec`, `dynamic-code-execution` and `crypto-mining`
+    are critical; `suspicious-network` and `potential-exfiltration` are warnings.
+  - **Dangerous configuration audit.** `src/security/dangerous-config-flags-core.ts` audits
+    dangerous configuration flags, including sandbox Docker keys and plugin-declared
+    contracts.
+  - **Fail-closed executor selection.** `SECURITY.md` lines 158 to 169 describe a hardened
+    QuickJS-WASI code-mode executor. If the selected executor is unavailable, "execution fails
+    rather than falling back to Node".
+  - **Compaction and approvals.** A compaction-safeguard suite exists
+    (`src/agents/agent-hooks/compaction-safeguard-*.ts`), along with exec-approval request
+    and follow-up flows and operator scopes (`operator.admin`, `read`, `write`, `approvals`,
+    `pairing`).
+  - **CI pinning.** All 1,175 external `uses:` references across the 133 workflow files are
+    pinned to full SHAs (0 tag pins), and 121 files declare top-level `permissions`.
+- **Risks:**
+  - **Fail-open defaults remain.**
+    - `SECURITY.md` line 146: exec is "host-first by default: `agents.defaults.sandbox.mode`
+      defaults to `off`".
+    - `isCliNativeToolCallable` in `src/agents/cli-runner/tool-policy.ts` returns `true` when
+      no `cliToolAvailability` is configured.
+    - Prompt injection without a boundary bypass is out of scope (lines 52 and 93).
+  - **Trust model.** It assumes one trusted operator; plugins run with operator trust.
+  - **Scale.** It is a TypeScript/Swift/Kotlin monolith with a very large dependency and
+    extension surface (D6 = 1, D7 = 1).
+- **Comparison with the stale fork #9:**
+
+  | Aspect | #9 `bcherny/openclaw` @ `c6d8318` | #18 `openclaw/openclaw` @ `40146bc` |
+  |---|---|---|
+  | Relationship | Strict prefix (merge base) | 110,141 commits ahead |
+  | HEAD date | 2026-03-25 | 2026-11-25 |
+  | Files | 10,178 | 66,996 |
+  | Action pinning | Tag pins (`actions/checkout@v6`) | 1,175/1,175 external refs SHA-pinned |
+  | Sandbox default | `agents.defaults.sandbox.mode` = `off` | Unchanged: `off` |
+  | `tools.exec.host` default | `sandbox`, falling back to the gateway host | Renamed `auto`, same fallback to the gateway host |
+  | New in upstream | n/a | Skill change ledger, skill content scanner, decision receipts, dangerous-flag audit, fail-closed QuickJS executor |
+  | Score | 50.4 (Discard) | 66.2 (Adapt) |
+
+- **Verdict:** Adapt (66.2).
+  - Re-implement the attributed, snapshot-backed skill change ledger (P3-08) and the
+    missing-evidence receipt idea (P3-04).
+  - Reuse the static skill-scan rule set (P3-07) and the "fail instead of fallback" executor
+    rule (P3-01, P3-05).
+  - Never inherit its host-first or allow-when-unset defaults.
 
 ## 5. Phase 3 Extraction Blueprint (Ordered Backlog)
+
+### 5.1 System objective
+
+The project owner set this objective:
+
+- **Full agent autonomy.** Agents can audit, correct and educate each other through
+  independent peer review and verified distillation of skills and harness rules.
+- **Zero-code human role.** The human supervises, reviews verifiable evidence and approves
+  critical boundaries only.
+
+### 5.2 Closed decisions
+
+| Decision | Status | Binding rule for Phase 3 |
+|---|---|---|
+| 2. Approval semantics | Closed | Strict fail-closed ceiling: `human_approved=True` only unlocks Level 3 actions inside the `granted` level. It never raises `granted` and never overrides `FORBIDDEN`. |
+| 3. Agent CLI invocation | Closed | Allowed only as a Level 3 action through a typed adapter governed by `policy.py`. Runs in an isolated worktree or sandbox with explicit budgets and timeouts. Bypass flags (`--dangerously-bypass-approvals-and-sandbox`, `bypassPermissions`) are `FORBIDDEN`. |
+| 4. YAML parsing of `SKILL.md` | Closed | The parser choice (minimal stdlib parser vs `strictyaml` or another safe parser) is deferred to an explicit ADR at the skill-contract item, now P3-07. Phase 2 adds zero dependencies. |
+| 6. Merge of PR #2 | Closed | PR #2 stays open until this addendum is complete and CI is green. |
+
+### 5.3 Renumbering
+
+The initial backlog had 8 items. The consolidated backlog inserts three items driven by the
+addendum and by Decision 3, so some items moved:
+
+| Initial | Consolidated |
+|---|---|
+| P3-01, P3-02, P3-03 | Unchanged |
+| P3-04 (independent reviewer) | P3-06 |
+| P3-05 (playbook template) | P3-09 |
+| P3-06 (skill and manifest contract; Decision 4 applies here) | P3-07 |
+| P3-07 (loop review checklist) | P3-10 |
+| P3-08 (audit trail) | P3-11 |
+
+New items: P3-04 (evidence package), P3-05 (agent CLI adapter) and P3-08 (verified skill
+distillation).
+
+### 5.4 Ordered backlog
 
 Rules for every item:
 
@@ -467,41 +709,59 @@ Rules for every item:
 - Patterns are re-implemented from scratch in typed Python. No third-party code is copied,
   so no attribution obligations arise.
 - No new runtime dependency is added unless an ADR approves it.
-- No item calls an AI provider.
+- No AI provider SDK is used. Agent CLIs are invoked only through P3-05, under Decision 3.
 
-| Order | Item | Pattern and source evidence | Target in this repository | Gate and approval |
+| Order | Item | Pattern and source evidence | Target in this repository | Gate, ADR and dependencies |
 |---|---|---|---|---|
-| P3-01 | **Policy as code** | Action-to-level table, plus a fail-closed path gate evaluated in order: forbidden, then denylist, then size, then allowlist. It returns a structured decision with reason and matched paths. Sources: `tools/loop-gate/src/gate.ts` (candidate 1), the decision literals in `human_in_the_loop.py` (candidate 12), pre-execution guardrails in `registries.rs` (candidate 16) | `src/harness/actions.py`, `src/harness/policy.py`; exhaustive and monotonic unit tests; patterns must match dot-files | ADR 0002 and PR; human approval of approval semantics |
-| P3-02 | **Verifier integrity guard** | Gate files must not be editable by the agent being gated: block edits to existing linter configs, and require that the test count never drops. Sources: `scripts/hooks/config-protection.js` (candidate 5), `SKILL.md` "Beware the agent gaming the proxy" (candidate 10) | P3-01 denylist entries for `scripts/verify.sh`, `.githooks/`, `.github/workflows/`, `[tool.*]` in `pyproject.toml`; a `verify.sh` gate comparing the collected test count against a committed floor | PR updating `QUALITY_GATES.md`; depends on P3-01 |
-| P3-03 | **Loop controller with persistent state** | Each iteration starts with fresh context, and state lives on disk. The attempt ledger has a circuit breaker covering max iterations, stagnation, no progress and token budget. The loop stops on a stop file, and the ledger is written atomically. Sources: `context-manager.ts` `checkCircuitBreaker()` (candidate 1), `ralph-loop.sh` `stop.md`/`MAX_ITERATIONS` (candidate 2), `session-locking.md` (candidate 3), principles 4 and 6 (candidate 10) | `src/harness/loop/state.py` (JSON ledger, `os.replace` atomic write), `src/harness/loop/breaker.py`; pure-function tests with an injected clock | ADR 0003 and PR; Level 2 only; uses P3-01 for every action |
-| P3-04 | **Independent reviewer** | The judge never implements. It judges one block per invocation, and missing evidence counts as "not evaluable", never a pass. A persistent evidence suite is re-run as regression, and completion is refused without a verifier PASS. Sources: `skills/juez/SKILL.md` and `juzgar.md` (candidate 2), `goal-completion-check` (candidate 6, Discard, idea only), `evaluator-rubric.md` (candidate 8, idea only) | `src/harness/review.py` contracts (`Evidence`, `ReviewVerdict`), plus a reviewer skill or doc that consumes `verify.sh` output; the generator and reviewer roles stay separate | ADR 0004 and PR; depends on P3-03 |
-| P3-05 | **Approval-gated playbook template** | Read-only inventory, then stop for approval, then verify the target exists, then patch, then test before and after, then one focused PR with rollback. Source: `skills/fix-*-vuln/SKILL.md` (candidate 14) | `docs/engineering/PLAYBOOK_TEMPLATE.md`, mapping each step to an `AutonomyLevel` | Docs-only PR |
-| P3-06 | **Skill and manifest contract** | `SKILL.md` frontmatter constraints and progressive disclosure (candidate 15, `docs/specification.mdx`, `validator.py`); SHA-pinned, HTTPS-only, secret-free manifests (candidate 13, `scripts/validate.py`) | A `verify.sh` gate over `.devin/skills/*/SKILL.md`, introduced only together with the first skill | PR; open decision on the YAML parser (no current dependency) |
-| P3-07 | **Loop design review checklist** | The seven principles and the review checklist. Source: `references/review-checklist.md` (candidate 10) | A loop-review section in `.github/pull_request_template.md` for PRs touching `src/harness/loop/` | Docs-only PR |
-| P3-08 | **Decision and run audit trail** (deferred) | Append-only event log of policy decisions and loop iterations. Sources: ATOF trajectories (candidate 16), `loop-run-log.md` (candidate 1) | A JSONL writer fed by P3-01 and P3-03 | ADR; scheduled only after P3-03 is merged |
+| P3-01 | **Policy as code (fail-closed ceiling)** | `evaluate(action, granted, human_approved)` returns a structured decision, checked in this order: (1) `FORBIDDEN`: deny, approval ignored. (2) The required level exceeds `granted`: deny, approval never raises it. (3) Level 3 without approval: requires approval. (4) Otherwise allow. A path gate (forbidden, denylist, size, allowlist) and forbidden argument patterns, including the Decision 3 bypass flags, run inside step (1). Sources: `tools/loop-gate/src/gate.ts` (#1), the `human_in_the_loop.py` decision literals (#12), pre-execution guardrails in `registries.rs` (#16), the "fail instead of fallback" executor rule in `SECURITY.md` (#18) | `src/harness/actions.py`, `src/harness/policy.py`; exhaustive tests (every action is classified), monotonicity tests (allowed at L implies allowed at L+1), approval-never-raises tests; patterns must match dot-files | ADR 0002 implementing Decision 2; no dependencies |
+| P3-02 | **Verifier integrity guard** | Gate files must not be editable by the agent being gated: block edits to existing linter configs, and require that the test count never drops. Sources: `scripts/hooks/config-protection.js` (#5), `SKILL.md` "Beware the agent gaming the proxy" (#10) | P3-01 denylist entries for `scripts/verify.sh`, `.githooks/`, `.github/workflows/`, `[tool.*]` in `pyproject.toml`; a `verify.sh` gate comparing the collected test count against a committed floor | PR updating `QUALITY_GATES.md`; depends on P3-01 |
+| P3-03 | **Loop controller with persistent state** | Each iteration starts with fresh context, and state lives on disk. The attempt ledger has a circuit breaker covering max iterations, stagnation, no progress and token budget. The loop stops on a stop file, and the ledger is written atomically. Resume rules: the ledger is bound to its plan, completed steps are never re-dispatched, and the ledger plus `git log` win over recollection. Sources: `context-manager.ts` `checkCircuitBreaker()` (#1), `ralph-loop.sh` `stop.md`/`MAX_ITERATIONS` (#2), `session-locking.md` (#3), principles 4 and 6 (#10), `references/resuming.md` (#17) | `src/harness/loop/state.py` (JSON ledger, `os.replace` atomic write), `src/harness/loop/breaker.py`; pure-function tests with an injected clock | ADR 0003; Level 2 only; every action goes through P3-01 |
+| P3-04 | **Deterministic evidence package per PR** | One machine-generated bundle per change: recorded BASE and HEAD SHAs (never `HEAD~1`), commit list, diff stat, full `verify.sh` output with exit code and interpreter, P3-01 decisions, ledger excerpt and reviewer verdict slots. Missing evidence is listed explicitly and never silently omitted. Sources: `scripts/review-package` and `verification-before-completion/SKILL.md` (#17), missing-evidence tracking in `execution-decision-receipts.ts` (#18), the persistent evidence suite in `skills/juez/juzgar.md` (#2) | `src/harness/evidence.py` writing `evidence/<base7>..<head7>.json` plus a Markdown summary for the PR body; golden-file tests | ADR 0004; depends on P3-01 and P3-03 |
+| P3-05 | **Agent CLI adapter (Level 3, sandboxed)** | Implements Decision 3. A typed `AgentInvocation` carries the CLI, an allowlisted argument template, a dedicated worktree, a hard timeout and a token/iteration budget taken from P3-03. Every call is a P3-01 Level 3 decision. Bypass flags are `FORBIDDEN`. Tool availability fails closed: an empty or unset allowlist means nothing is callable. One worktree per attempt, discarded on rejection, and output is captured into P3-04. Sources: fresh session per iteration and token-exhaustion detection (#2, `ralph-loop.sh`), whose default bypass flags at lines 386 to 387 are the negative example; native-tool normalization in `src/agents/cli-runner/tool-policy.ts` (#18), whose allow-when-unset default is the negative example; `skills/using-git-worktrees/SKILL.md` and `test-worktree-path-policy.sh` (#17); worktree locks in `lock.ts` (#1) | `src/harness/agents/adapter.py`; tests use a fake CLI binary and never invoke a real agent in CI | ADR 0005; depends on P3-01, P3-03 and P3-04 |
+| P3-06 | **Independent reviewer (agents audit agents)** | Generator and reviewer are separate sessions. The reviewer never implements and receives only the P3-04 package plus the binding constraints. It returns two mandatory verdicts, spec compliance and quality, plus findings and "cannot verify" items, which block completion until resolved. The coordinator must not pre-judge findings, and a capped fix loop follows. Missing evidence counts as "not evaluable", never a pass. Sources: SDD `SKILL.md` and `task-reviewer-prompt.md` (#17), `skills/juez/SKILL.md` (#2), the `approve`/`edit`/`reject`/`respond` vocabulary (#12), `evaluator-rubric.md` (#8, idea only) | `src/harness/review.py` (`ReviewRequest`, `ReviewVerdict`); the reviewer runs through P3-05 in a different session, and may use a different model, than the implementer | ADR 0006; depends on P3-04 and P3-05 |
+| P3-07 | **Skill and manifest contract** | `SKILL.md` frontmatter constraints and progressive disclosure (#15 `docs/specification.mdx`, `validator.py`); skill size and layout checks (#17 `tests/skill-size/`, `tests/skill-layout/`); a static content scan with rules for literal secrets, dangerous exec, dynamic code execution and exfiltration (#18 `src/skills/security/scanner.ts`); SHA-pinned, HTTPS-only, secret-free manifests (#13 `scripts/validate.py`) | A `verify.sh` gate over `.devin/skills/*/SKILL.md`, introduced together with the first skill | ADR 0007 decides the YAML parser (Decision 4); depends on P3-01 |
+| P3-08 | **Verified skill distillation (agents educate agents)** | A P3-03 ledger postmortem or a P3-06 rejection leads to a curator agent proposing a skill or rule change. RED: a baseline scenario fails without the change. GREEN: the scenario passes with it. REFACTOR: close loopholes. P3-06 then reviews it, and it is recorded in an attributed change ledger (actor `agent`, `review`, `curator` or `user`; action; pre-change snapshot; restore). A human approves the merge from the P3-04 package. Sources: `skills/writing-skills/SKILL.md` "NO SKILL WITHOUT A FAILING TEST FIRST" and `testing-skills-with-subagents.md` (#17); `src/skills/workshop-changes/changes.kernel.ts` (#18); with-skill versus baseline reporting in `evals/RESULTS.md` (#10); `skills/maestro/review.md` (#2), whose autonomous rewrites without approval are the negative example | `src/harness/skills/ledger.py`, an eval scenario format and `.devin/skills/`; scenarios that drive real agents are Level 3 through P3-05 and are accepted only with deterministic post-checks and recorded transcripts in P3-04 | ADR 0008; depends on P3-06 and P3-07 |
+| P3-09 | **Approval-gated playbook template** | Read-only inventory, then stop for approval, then verify the target exists, then patch, then test before and after, then one focused PR with rollback. Source: `skills/fix-*-vuln/SKILL.md` (#14) | `docs/engineering/PLAYBOOK_TEMPLATE.md`, mapping each step to an `AutonomyLevel` | Docs-only PR |
+| P3-10 | **Loop design review checklist** | The seven principles and the review checklist. Source: `references/review-checklist.md` (#10) | A loop-review section in `.github/pull_request_template.md` for PRs touching `src/harness/loop/` | Docs-only PR |
+| P3-11 | **Decision and run audit trail** (deferred) | Append-only, schema-versioned event log of policy decisions, invocations, reviews and skill changes, with retention. Sources: ATOF trajectories (#16), `loop-run-log.md` (#1), `src/audit/audit-event-types.ts` (`AUDIT_EVENT_SCHEMA_VERSION`) (#18) | A JSONL writer fed by P3-01, P3-03, P3-05, P3-06 and P3-08 | ADR; scheduled only after P3-08 is merged |
 
-Where the three requested capabilities fit:
+### 5.5 Causal chain to the system objective
 
-- **Policy as code** is P3-01, the root dependency. P3-02 hardens it, and P3-03 and P3-04
-  call it for every action.
+| Item | (i) Executable full autonomy | (ii) Cross-agent audit and education | (iii) Zero-code human supervision |
+|---|---|---|---|
+| P3-01 | Every action gets a machine decision; no human is needed below Level 3 | All agents and reviewers evaluate the same explicit rules | The human approves Level 3 decisions shown with reason and matched paths, and never edits code |
+| P3-02 | Closes the main way an autonomous agent "passes" without doing the work | Reviewers can trust gate results, because the gated agent cannot edit the gates | Green gates stay meaningful evidence |
+| P3-03 | Unattended multi-iteration runs with budgets, a stop file and resume from the ledger | The ledger of attempts and failures is the raw material for postmortems (P3-08) | Runs stop and escalate instead of looping silently |
+| P3-04 | Every run ends with machine-generated proof instead of self-report | Reviewers receive a fixed, complete input, and missing evidence is explicit | The human reads one deterministic package per PR |
+| P3-05 | Agents can launch implementer, reviewer and curator agents | Makes separate sessions and models for generator and reviewer possible | Only approved, budgeted, sandboxed invocations run, and bypass flags cannot be expressed |
+| P3-06 | A verifier decides completion, not the implementer | Agents audit each other with spec and quality verdicts and a fix loop | The human sees two verdicts plus evidence and approves the merge |
+| P3-07 | Skills become loadable, validated contracts | Agent-authored skills are linted and scanned before review | Unsafe skill content is blocked before it reaches a human |
+| P3-08 | The harness improves itself between runs | Agents educate each other: postmortem, skill change, RED/GREEN eval, review, ledger | The human approves skill changes on eval evidence and can restore any snapshot |
+| P3-09 | Repeatable Level 1 to Level 3 procedures | A shared procedure that reviewers check against | One approval stop per playbook |
+| P3-10 | No direct contribution | A shared review checklist for loop PRs | The checklist outcome appears in the PR evidence |
+| P3-11 | Long-horizon memory of decisions | Cross-run trend data for distillation | Audit history without reading code |
+
+### 5.6 Where the requested capabilities fit
+
+- **Policy as code** is P3-01, the root dependency. P3-02 hardens it, and every later item
+  calls it. P3-05 makes it the only path to an agent CLI.
 - **The loop with persistent state** is P3-03. Its controller enforces budgets and
-  no-progress detection in code, never in the prompt, and every action it takes is a P3-01
-  decision.
-- **The independent reviewer** is P3-04. It consumes P3-03's ledger and `verify.sh` evidence.
-  It is a separate role that cannot write production code, and it is the only path to a
-  "done" state.
+  no-progress detection in code, never in the prompt. It executes agent work only through
+  P3-05.
+- **The independent reviewer** is P3-06. It consumes the P3-04 evidence package, cannot
+  write production code, and is the only path to a "done" state.
+- **Cross-agent education** is P3-08. It turns P3-03 and P3-06 failures into skill changes
+  that are eval-verified, peer-reviewed, attributed and reversible.
 
-Open decisions for the project owner before P3-01 starts:
+### 5.7 Remaining open items
 
-1. Approve or reorder this backlog.
-2. Approval semantics in P3-01: does human approval raise the granted autonomy level, or only
-   unlock actions within it?
-3. Whether P3-03 may ever launch an agent CLI. Launching one is a Level 3 external call, so
-   until decided the controller is pure and local.
-4. The YAML parsing strategy for P3-06: adding a dependency such as `strictyaml` would need
-   an ADR.
-5. Whether to authorize auditing `obra/superpowers` and the upstream `openclaw/openclaw`,
-   which were not audited because they differ from the supplied slugs.
+1. **Decision 1 (open):** approve or reorder P3-01 to P3-11.
+2. ADR-level choices deferred by design, all bound by Decisions 2 and 3:
+   - **P3-05 approval scope:** per invocation, or per approved plan with an explicit
+     invocation count, budget and CLI allowlist. Both keep the strict ceiling.
+   - **P3-05 isolation mechanism:** git worktree only, or worktree plus container.
+   - **P3-07 YAML parser:** Decision 4.
+   - **P3-08:** eval budget and determinism criteria.
 
 ## 6. Reproducing This Audit
 
@@ -511,6 +771,14 @@ GIT_TERMINAL_PROMPT=0 GIT_LFS_SKIP_SMUDGE=1 \
   git -c core.hooksPath=/dev/null clone --depth 1 --no-recurse-submodules \
   https://github.com/<owner>/<repo>.git "$(mktemp -d)/<repo>"
 git -C <clone> checkout <HEAD SHA from section 4>  # requires a deeper fetch if upstream moved
+
+# Authorized Addendum (#17, #18): blobless clones; sparse checkout for the 17.6 GB upstream
+git -c core.hooksPath=/dev/null clone --depth 1 --no-recurse-submodules --filter=blob:none \
+  https://github.com/obra/superpowers.git "$(mktemp -d)/superpowers"
+git -c core.hooksPath=/dev/null clone --depth 1 --no-recurse-submodules --filter=blob:none --sparse \
+  https://github.com/openclaw/openclaw.git "$(mktemp -d)/openclaw"
+gh api repos/openclaw/openclaw/compare/c6d8318d07f5479f5e6a66c548f6bb67b62f1f09...40146bcf19e8bca13f61e7ae2db653629e8f9855 \
+  --jq '{status, ahead_by, behind_by, merge_base: .merge_base_commit.sha}'
 ```
 
 Scores are expert judgments against the anchors in section 2.3. Any re-scoring must cite the
