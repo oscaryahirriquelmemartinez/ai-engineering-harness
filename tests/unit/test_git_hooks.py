@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from harness import Action, AutonomyLevel, Verdict, evaluate
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PRE_PUSH = REPO_ROOT / ".githooks" / "pre-push"
 ZERO_SHA = "0" * 40
@@ -102,3 +104,32 @@ def test_pre_push_allows_deleting_work_branch_without_verify(repo: Path) -> None
     result = _run_pre_push(repo, f"(delete) {ZERO_SHA} refs/heads/old {head}\n")
     assert result.returncode == 0
     assert "verify.sh" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("action", "stdin_template"),
+    [
+        pytest.param(
+            Action.PUSH_MAIN, "refs/heads/main {head} refs/heads/main {zero}\n", id="push-main"
+        ),
+        pytest.param(
+            Action.DELETE_MAIN, "(delete) {zero} refs/heads/main {head}\n", id="delete-main"
+        ),
+    ],
+)
+def test_pre_push_and_policy_both_reject_main(
+    repo: Path, action: Action, stdin_template: str
+) -> None:
+    head = _git(repo, "rev-parse", "HEAD")
+    hook = _run_pre_push(repo, stdin_template.format(head=head, zero=ZERO_SHA))
+    decision = evaluate(action, AutonomyLevel.EXTERNAL_SIDE_EFFECTS, human_approved=True)
+    assert (hook.returncode, decision.verdict) == (BLOCKED_EXIT_CODE, Verdict.DENY)
+
+
+def test_pre_push_and_policy_both_allow_approved_work_branch_deletion(repo: Path) -> None:
+    head = _git(repo, "rev-parse", "HEAD")
+    hook = _run_pre_push(repo, f"(delete) {ZERO_SHA} refs/heads/old {head}\n")
+    decision = evaluate(
+        Action.DELETE_REMOTE_WORK_BRANCH, AutonomyLevel.EXTERNAL_SIDE_EFFECTS, human_approved=True
+    )
+    assert (hook.returncode, decision.verdict) == (0, Verdict.ALLOW)

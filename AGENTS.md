@@ -4,13 +4,14 @@ Operating rules for AI coding agents working in this repository.
 
 ## Purpose
 
-Engineering Harness of the AI Engineering Operating System. Phase 1 (bootstrap) is complete;
-Phase 2 is a read-only repository audit (Level 1); Phase 3 code waits for an approved
-backlog. Roadmap: `docs/product/PRD.md`.
+Engineering Harness of the AI Engineering Operating System. Phases 1 (bootstrap) and 2
+(read-only audit) are complete; Phase 3 builds the ratified backlog `P3-01`..`P3-11` one
+item per branch. Roadmap: `docs/product/PRD.md`.
 
 ## Layout
 
-- `src/harness/` - typed package (`__version__`, `AutonomyLevel`, `requires_human_approval`)
+- `src/harness/` - typed package: `autonomy.py` (levels), `actions.py` (catalog),
+  `policy.py` (fail-closed `evaluate()`; ask it before acting, ADR 0002)
 - `tests/unit/` - unit tests (pytest, `--import-mode=importlib`)
 - `scripts/verify.sh` - the only supported way to run quality gates
 - `scripts/install-hooks.sh` - enables versioned hooks (`core.hooksPath=.githooks`)

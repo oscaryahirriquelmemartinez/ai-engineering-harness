@@ -2,14 +2,22 @@
 
 ## Autonomy and push policy (Level 3)
 
-Actions are classified with `harness.AutonomyLevel`. Level 3, `EXTERNAL_SIDE_EFFECTS`,
-always requires explicit human approval for each action. Level 3 includes:
+Actions are cataloged in `harness.actions` (`REQUIRED_LEVEL`, `FORBIDDEN`) and evaluated by
+the pure, fail-closed `harness.policy.evaluate` ([ADR 0002](../architecture/ADR/0002-policy-as-code.md)).
+Level 3, `EXTERNAL_SIDE_EFFECTS`, always requires explicit human approval for each action.
+Approval only unlocks Level 3 inside the granted level: it never raises the granted level and
+never unlocks a forbidden action. Level 3 includes:
 
 - `git push` to any remote, including creating or deleting remote branches and tags.
+- Opening pull requests.
+- Merging pull requests into `main`.
 - Publishing packages, creating releases or deploying.
 - Calling external APIs with real-world side effects (messages, payments, tickets).
+- Invoking an external agent CLI. This happens only through the typed adapter planned in
+  P3-05, inside an isolated worktree or sandbox, with explicit budgets and timeouts
+  (Decision 3).
 
-Rules for pushing:
+Rules for pushing and agent execution:
 
 1. Push only after `scripts/verify.sh` exits 0 on the exact commit being pushed.
 2. Push only to a remote named `origin` that the human has configured; agents never add or
@@ -21,6 +29,16 @@ Rules for pushing:
    commits).
 6. Agents never modify `git config`, except `core.hooksPath` through
    `scripts/install-hooks.sh`; commit identity is passed per command with `git -c`.
+7. Never pass approval or sandbox bypass flags to an agent CLI
+   (`--dangerously-bypass-approvals-and-sandbox`, `--permission-mode bypassPermissions`).
+8. Never edit the verification gates (`scripts/verify.sh`, `.githooks/`, `.github/workflows/`,
+   `[tool.*]` in `pyproject.toml`) inside the change those gates verify. A gate change is
+   its own reviewed pull request.
+
+Rules 2 to 8, together with the secrets rule below, are the `FORBIDDEN` actions in
+`harness.actions`. `tests/unit/test_actions.py` fails if this policy and the catalog drift
+apart. `tests/unit/test_git_hooks.py` checks that `.githooks/pre-push` and `evaluate()` agree
+on pushes and deletions of `main`.
 
 ## Protection of `main`
 
