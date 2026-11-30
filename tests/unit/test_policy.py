@@ -304,6 +304,146 @@ def test_incoherent_decision_is_rejected(overrides: dict[str, Any]) -> None:
         Decision(**{**VALID_ALLOW, **overrides})
 
 
+RO = AutonomyLevel.READ_ONLY
+
+
+# Auditor vectors (1-5) and bypass vectors (6-10): full receipts that ``evaluate`` never emits.
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        pytest.param(
+            {"action": Action.DEPLOY, "verdict": Verdict.ALLOW, "granted": RO, "required": RO},
+            id="1-allow-with-forged-required",
+        ),
+        pytest.param(
+            {
+                "action": Action.EDIT_FILES,
+                "verdict": Verdict.DENY,
+                "granted": TOP,
+                "required": RO,
+                "rule": "ceiling",
+            },
+            id="2-ceiling-with-forged-required",
+        ),
+        pytest.param(
+            {
+                "action": Action.READ_REPOSITORY,
+                "verdict": Verdict.REQUIRE_APPROVAL,
+                "granted": RO,
+                "required": RO,
+                "rule": "approval",
+                "human_approved": True,
+            },
+            id="3-approval-below-level-3",
+        ),
+        pytest.param(
+            {
+                "action": Action.PUSH_MAIN,
+                "verdict": Verdict.DENY,
+                "granted": RO,
+                "required": TOP,
+                "rule": "ceiling",
+            },
+            id="4-ceiling-on-forbidden-action",
+        ),
+        pytest.param(
+            {
+                "action": Action.READ_REPOSITORY,
+                "verdict": Verdict.DENY,
+                "granted": RO,
+                "required": None,
+                "rule": "invalid_input",
+            },
+            id="5-invalid-input-without-requirements",
+        ),
+        pytest.param(
+            {
+                "action": Action.DEPLOY,
+                "verdict": Verdict.ALLOW,
+                "granted": TOP,
+                "required": TOP,
+                "human_approved": False,
+            },
+            id="6-level-3-allowed-without-approval",
+        ),
+        pytest.param(
+            {
+                "action": Action.READ_REPOSITORY,
+                "verdict": Verdict.DENY,
+                "granted": RO,
+                "required": None,
+                "rule": "forbidden",
+            },
+            id="7-forbidden-on-permitted-action",
+        ),
+        pytest.param(
+            {
+                "action": Action.DEPLOY,
+                "verdict": Verdict.REQUIRE_APPROVAL,
+                "granted": RO,
+                "required": TOP,
+                "rule": "approval",
+                "missing_requirements": (HUMAN_APPROVAL,),
+            },
+            id="8a-approval-above-ceiling",
+        ),
+        pytest.param(
+            {
+                "action": Action.DEPLOY,
+                "verdict": Verdict.REQUIRE_APPROVAL,
+                "granted": TOP,
+                "required": TOP,
+                "rule": "approval",
+                "missing_requirements": (HUMAN_APPROVAL,),
+                "human_approved": True,
+            },
+            id="8b-approval-already-approved",
+        ),
+        *[
+            pytest.param(
+                {
+                    "action": None,
+                    "verdict": Verdict.DENY,
+                    "granted": None,
+                    "required": None,
+                    "rule": rule,
+                    "missing_requirements": (blank,),
+                },
+                id=f"9-{rule}-blank-requirement-{len(blank)}",
+            )
+            for rule, blank in product(("invalid_input", "internal_error"), ("", "   "))
+        ],
+        pytest.param({**VALID_ALLOW, "human_approved": 1}, id="10a-int-human-approved"),
+        pytest.param(
+            {
+                "action": Action.DEPLOY,
+                "verdict": Verdict.DENY,
+                "granted": RO,
+                "required": TOP,
+                "rule": "ceiling",
+                "missing_requirements": ("fake_requirement",),
+            },
+            id="11-ceiling-with-fake-requirement",
+        ),
+        pytest.param(
+            {
+                "action": Action.DEPLOY,
+                "verdict": Verdict.REQUIRE_APPROVAL,
+                "granted": TOP,
+                "required": TOP,
+                "rule": "approval",
+                "missing_requirements": (HUMAN_APPROVAL, "extra"),
+            },
+            id="12-approval-with-extra-requirement",
+        ),
+        pytest.param({**VALID_ALLOW, "reason": "   "}, id="10b-blank-reason"),
+    ],
+)
+def test_forged_decision_is_rejected(kwargs: dict[str, Any]) -> None:
+    with pytest.raises((TypeError, ValueError)):
+        Decision(**{"reason": "r", "rule": "allow", **kwargs})
+
+
 def test_requirement_names_are_stable() -> None:
     assert (HUMAN_APPROVAL, level_requirement(AutonomyLevel.EXTERNAL_SIDE_EFFECTS)) == (
         "human_approval",

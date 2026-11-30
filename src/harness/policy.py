@@ -155,26 +155,54 @@ class Decision:
             raise ValueError("Decision.policy_version and schema_version must not be empty")
         if self.verdict is not _RULE_VERDICT[self.rule]:
             raise ValueError(f"Decision.rule {self.rule!r} cannot yield verdict {self.verdict}")
-        if (self.action is None or self.granted is None) and self.rule not in _FAILURE_RULES:
-            raise ValueError("Decision without action or granted must be invalid_input/error")
-        if self.action in _FORBIDDEN and self.verdict is not Verdict.DENY:
-            raise ValueError(f"Decision for forbidden {self.action} must be DENY")
-        if self.rule == "forbidden" and (
-            self.required is not None or self.action not in _FORBIDDEN
-        ):
-            raise ValueError("Decision.rule 'forbidden' needs a forbidden action and no required")
-        if self.verdict is Verdict.ALLOW:
-            self._check_allow()
+        if self.rule in _FAILURE_RULES:
+            self._check_failure()
+        else:
+            self._check_evaluated()
 
-    def _check_allow(self) -> None:
-        if self.action is None or self.granted is None or self.required is None:
-            raise ValueError("ALLOW Decision needs action, granted and required")
-        if self.missing_requirements:
-            raise ValueError("ALLOW Decision must not have missing_requirements")
-        if self.required > self.granted:
-            raise ValueError("ALLOW Decision cannot exceed the granted level")
-        if requires_human_approval(self.required) and not self.human_approved:
-            raise ValueError("ALLOW Decision for a Level 3 action needs human approval")
+    def _check_failure(self) -> None:
+        if self.rule == "invalid_input" and self.required is not None:
+            raise ValueError("Decision.rule 'invalid_input' must not carry a required level")
+        if not self.missing_requirements:
+            raise ValueError(f"Decision.rule {self.rule!r} must list missing_requirements")
+
+    def _check_evaluated(self) -> None:
+        action, granted = self.action, self.granted
+        if action is None or granted is None:
+            raise ValueError("Decision without action or granted must be invalid_input/error")
+        if self.rule == "forbidden":
+            if action not in _FORBIDDEN or self.required is not None:
+                raise ValueError("Decision.rule 'forbidden' needs a forbidden action, no required")
+            if self.missing_requirements:
+                raise ValueError("Decision.rule 'forbidden' must not list missing_requirements")
+            return
+        if action in _FORBIDDEN:
+            raise ValueError(f"Decision for forbidden {action} must use rule 'forbidden'")
+        required = _REQUIRED_LEVEL.get(action)
+        if required is None or self.required is not required:
+            raise ValueError(f"Decision.required must be the canonical level of {action}")
+        if not self._rule_holds(required, granted):
+            raise ValueError(f"Decision.rule {self.rule!r} contradicts its levels or approval")
+
+    def _rule_holds(self, required: AutonomyLevel, granted: AutonomyLevel) -> bool:
+        missing = self.missing_requirements
+        level_3 = required is AutonomyLevel.EXTERNAL_SIDE_EFFECTS
+        if self.rule == "ceiling":
+            return required > granted and missing == _CEILING_REQUIREMENTS[required]
+        if self.rule == "approval":
+            return (
+                level_3
+                and required <= granted
+                and self.human_approved is False
+                and missing == (HUMAN_APPROVAL,)
+            )
+        if self.rule == "allow":
+            return (
+                required <= granted
+                and missing == ()
+                and (not level_3 or self.human_approved is True)
+            )
+        raise ValueError(f"Decision.rule {self.rule!r} is unknown")
 
     def to_dict(self) -> dict[str, Any]:
         """Return a homogeneous, JSON-safe view for structured logs and traces."""
@@ -197,6 +225,12 @@ class Decision:
 def level_requirement(level: AutonomyLevel) -> str:
     """Return the ``missing_requirements`` entry for a ceiling denial at ``level``."""
     return f"autonomy_level:{level.name}"
+
+
+# Canonical ceiling requirements, precomputed so ``Decision`` never calls a rebindable helper.
+_CEILING_REQUIREMENTS: Final[MappingProxyType[AutonomyLevel, tuple[str, ...]]] = MappingProxyType(
+    {level: (level_requirement(level),) for level in AutonomyLevel}
+)
 
 
 def _safe_action(action: object) -> Action | None:
