@@ -106,30 +106,53 @@ def test_pre_push_allows_deleting_work_branch_without_verify(repo: Path) -> None
     assert "verify.sh" not in result.stderr
 
 
+HOOK_POLICY_COEXISTENCE: list[tuple[str, str, Action, int, Verdict]] = [
+    (
+        "push-main",
+        "refs/heads/main {head} refs/heads/main {zero}\n",
+        Action.PUSH_MAIN,
+        BLOCKED_EXIT_CODE,
+        Verdict.DENY,
+    ),
+    (
+        "push-branch-to-main",
+        "refs/heads/work {head} refs/heads/main {head}\n",
+        Action.PUSH_MAIN,
+        BLOCKED_EXIT_CODE,
+        Verdict.DENY,
+    ),
+    (
+        "delete-main",
+        "(delete) {zero} refs/heads/main {head}\n",
+        Action.DELETE_MAIN,
+        BLOCKED_EXIT_CODE,
+        Verdict.DENY,
+    ),
+    (
+        "delete-work-branch",
+        "(delete) {zero} refs/heads/old {head}\n",
+        Action.DELETE_REMOTE_WORK_BRANCH,
+        0,
+        Verdict.ALLOW,
+    ),
+]
+"""Shared ``stdin -> Action`` table: each hook input and the catalog action it represents.
+
+The Bash hook and ``evaluate()`` are independent implementations (ADR 0002); this table is
+the single place that states which action each pushed ref update is, so the two cannot
+drift on these scenarios. The hook cannot see approval, so ``evaluate()`` is asked at full
+autonomy with approval: the most permissive input the policy accepts.
+"""
+
+
 @pytest.mark.parametrize(
-    ("action", "stdin_template"),
-    [
-        pytest.param(
-            Action.PUSH_MAIN, "refs/heads/main {head} refs/heads/main {zero}\n", id="push-main"
-        ),
-        pytest.param(
-            Action.DELETE_MAIN, "(delete) {zero} refs/heads/main {head}\n", id="delete-main"
-        ),
-    ],
+    ("stdin_template", "action", "hook_exit", "verdict"),
+    [pytest.param(*row[1:], id=row[0]) for row in HOOK_POLICY_COEXISTENCE],
 )
-def test_pre_push_and_policy_both_reject_main(
-    repo: Path, action: Action, stdin_template: str
+def test_hook_and_policy_coexist_on_shared_scenarios(
+    repo: Path, stdin_template: str, action: Action, hook_exit: int, verdict: Verdict
 ) -> None:
     head = _git(repo, "rev-parse", "HEAD")
     hook = _run_pre_push(repo, stdin_template.format(head=head, zero=ZERO_SHA))
     decision = evaluate(action, AutonomyLevel.EXTERNAL_SIDE_EFFECTS, human_approved=True)
-    assert (hook.returncode, decision.verdict) == (BLOCKED_EXIT_CODE, Verdict.DENY)
-
-
-def test_pre_push_and_policy_both_allow_approved_work_branch_deletion(repo: Path) -> None:
-    head = _git(repo, "rev-parse", "HEAD")
-    hook = _run_pre_push(repo, f"(delete) {ZERO_SHA} refs/heads/old {head}\n")
-    decision = evaluate(
-        Action.DELETE_REMOTE_WORK_BRANCH, AutonomyLevel.EXTERNAL_SIDE_EFFECTS, human_approved=True
-    )
-    assert (hook.returncode, decision.verdict) == (0, Verdict.ALLOW)
+    assert (hook.returncode, decision.verdict) == (hook_exit, verdict)

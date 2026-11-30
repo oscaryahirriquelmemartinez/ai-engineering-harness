@@ -16,6 +16,8 @@ never unlocks a forbidden action. Level 3 includes:
 - Invoking an external agent CLI. This happens only through the typed adapter planned in
   P3-05, inside an isolated worktree or sandbox, with explicit budgets and timeouts
   (Decision 3).
+- Destructive local operations that irreversibly discard work, such as `git reset --hard`
+  or `rm -rf` (`destructive_local_operation`).
 
 Rules for pushing and agent execution:
 
@@ -35,10 +37,13 @@ Rules for pushing and agent execution:
    `[tool.*]` in `pyproject.toml`) inside the change those gates verify. A gate change is
    its own reviewed pull request.
 
-Rules 2 to 8, together with the secrets rule below, are the `FORBIDDEN` actions in
-`harness.actions`. `tests/unit/test_actions.py` fails if this policy and the catalog drift
-apart. `tests/unit/test_git_hooks.py` checks that `.githooks/pre-push` and `evaluate()` agree
-on pushes and deletions of `main`.
+The prohibitions in rules 3 to 8, the "never add or change remotes" clause of rule 2 and the
+secrets rule below are the `FORBIDDEN` actions in `harness.actions`. Rule 1 (verify before
+pushing) and the `origin`-only clause of rule 2 are not separate catalog actions: rule 1 is
+enforced by `.githooks/pre-push`, and the remote a push targets is checked by the CLI adapter
+planned in P3-05. `tests/unit/test_actions.py` fails if this policy and the catalog drift
+apart. `tests/unit/test_git_hooks.py` runs `.githooks/pre-push` and `evaluate()` over one
+shared table of pushes and deletions and requires both outcomes.
 
 ## Protection of `main`
 

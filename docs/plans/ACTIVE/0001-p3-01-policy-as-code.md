@@ -29,7 +29,7 @@ The project owner has ratified the following:
 |---|---|
 | `src/harness/autonomy.py` | `AutonomyLevel` and `requires_human_approval`, moved unchanged out of `__init__.py` so that `actions.py` can import them without a cycle |
 | `src/harness/actions.py` | `Action(StrEnum)` catalog; `REQUIRED_LEVEL` (immutable `MappingProxyType`) and `FORBIDDEN` (`frozenset`), which form an exhaustive, disjoint partition of `Action`; `required_level()` |
-| `src/harness/policy.py` | `Verdict(StrEnum)`; frozen, slotted `Decision` receipt with `missing_requirements`; pure `evaluate()` with the fail-closed precedence of ADR 0002 |
+| `src/harness/policy.py` | `Verdict(StrEnum)`; frozen, slotted, self-validating `Decision` receipt with `missing_requirements`, `human_approved`, `rule`, `policy_version`, `schema_version` and `to_dict()`; pure, total `evaluate()` that denies invalid input and internal errors, with the fail-closed precedence of ADR 0002 |
 | `src/harness/__init__.py` | Re-exports the public surface; `__version__ = "0.2.0"` |
 | `pyproject.toml`, `uv.lock` | Version `0.2.0`; the lockfile diff is limited to the root package version |
 | `tests/unit/test_actions.py`, `tests/unit/test_policy.py` | Partition, the full `Action x AutonomyLevel x {False, True}` matrix, monotonicity, immutability, and parity with `SECURITY.md` |
@@ -62,6 +62,9 @@ The project owner has ratified the following:
      `REQUIRE_APPROVAL`.
    - Verdicts are monotonic across levels, `missing_requirements` is exact, and `reason` is
      never empty.
+   - Malformed inputs (non-bool approval, non-`Action` action, non-`AutonomyLevel` level)
+     and internal errors return `DENY`, never an exception.
+   - The 16 permitted levels and 10 forbidden actions match an independent golden table.
 4. **Parity.** The Level 3 list and prohibitions in `SECURITY.md` match the catalog, and
    `.githooks/pre-push` and `evaluate()` agree on `main`.
 5. **Lockfile.** `git diff uv.lock` shows only `0.1.0 -> 0.2.0` for the root package.

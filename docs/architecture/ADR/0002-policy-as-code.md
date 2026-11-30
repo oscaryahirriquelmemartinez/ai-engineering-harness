@@ -29,24 +29,37 @@ from the explanation alone.
      and committing secrets.
    - The two tables form an exhaustive, disjoint partition of `Action`.
    - `required_level()` returns `None` only for forbidden actions and raises `KeyError` for an
-     unclassified one, so a catalog gap fails closed.
-2. **Pure evaluation.** `harness.policy.evaluate(action, granted, *, human_approved=False)`
-   applies four rules in this order and stops at the first match:
+     unclassified one. `evaluate()` does not depend on it: it checks classification itself.
+2. **Pure, total evaluation.** `harness.policy.evaluate(action, granted, *, human_approved=False)`
+   never raises. It validates its inputs at runtime, then applies the rules in this order and
+   stops at the first match:
 
-   | Order | Condition | Verdict | `missing_requirements` |
-   |---|---|---|---|
-   | 1 | `action in FORBIDDEN` | `DENY` | `()`, since nothing can satisfy it |
-   | 2 | `required > granted` | `DENY` | `("autonomy_level:<REQUIRED>",)` |
-   | 3 | Level 3 and `not human_approved` | `REQUIRE_APPROVAL` | `("human_approval",)` |
-   | 4 | Otherwise | `ALLOW` | `()` |
+   | Order | Condition | Verdict | `rule` | `missing_requirements` |
+   |---|---|---|---|---|
+   | 0 | `type(action) is not Action` or unclassified, `type(granted) is not AutonomyLevel`, or `type(human_approved) is not bool` | `DENY` | `invalid_input` | every invalid input: `valid_action`, `valid_autonomy_level`, `valid_human_approved` |
+   | 1 | `action in FORBIDDEN` | `DENY` | `forbidden` | `()`, since nothing can satisfy it |
+   | 2 | `required > granted` | `DENY` | `ceiling` | `("autonomy_level:<REQUIRED>",)` |
+   | 3 | Level 3 and `human_approved` is not `True` | `REQUIRE_APPROVAL` | `approval` | `("human_approval",)` |
+   | 4 | Otherwise | `ALLOW` | `allow` | `()` |
 
-   Rule 2 implements Decision 2: `human_approved` never raises `granted` and never overrides
-   rule 1.
-3. **Deterministic receipts.** Every call returns a frozen, slotted `Decision` with:
-   - `action`, `granted`, `required` and `verdict`;
-   - a non-empty `reason`, enforced in `__post_init__`;
-   - `missing_requirements`, which names exactly what is absent.
+   Any unexpected exception returns `DENY` with `rule="internal_error"` and
+   `("policy_evaluation_error",)`; its `reason` names only the exception type. Rule 0 never
+   uses truthiness, so `"false"` or `1` is not approval, and its `reason` names only the
+   offending type, never the raw value. Rule 2 implements Decision 2: `human_approved`
+   never raises `granted` and never overrides rule 1.
+3. **Deterministic, self-validating receipts.** Every call returns a frozen, slotted,
+   keyword-only `Decision` with:
+   - `action`, `granted`, `required` and `verdict` (`action` and `granted` are `None` only
+     for `invalid_input` or `internal_error`);
+   - a non-empty `reason` and `missing_requirements`, which names exactly what is absent;
+   - `human_approved` (the approval input), `rule` (which rule decided), `policy_version`
+     and `schema_version`;
+   - `to_dict()`, a homogeneous JSON-safe view (names plus integer levels) for structured
+     logs and traces.
 
+   `__post_init__` rejects mistyped or contradictory receipts: a `FORBIDDEN` action that is
+   not denied, an `ALLOW` with missing requirements, above the ceiling, or at Level 3
+   without approval, and a `rule` that cannot yield the stated `verdict`.
    Identical inputs always produce equal receipts. The receipt shape follows the
    missing-evidence decision receipts of `openclaw/openclaw` (audit #18). Its decision
    vocabulary follows `loop-gate` (#1) and LangChain's human-in-the-loop literals (#12).
@@ -57,8 +70,9 @@ from the explanation alone.
    implementation of the `main` rules. Python stays off the push hot path, and the hook keeps
    working without a virtual environment. Drift is prevented by tests, not by a shared
    runtime:
-   - `tests/unit/test_git_hooks.py` runs the hook and `evaluate()` on the same scenarios
-     (push or delete `main`, delete a work branch) and requires the same outcome.
+   - `tests/unit/test_git_hooks.py` holds one shared `stdin -> Action` table (push or delete
+     `main`, delete a work branch). It runs the hook and `evaluate()` on each row and requires
+     both expected outcomes. This is a coexistence check: the hook does not call the policy.
    - `tests/unit/test_actions.py` requires that every Level 3 action and every prohibition is
      stated in `SECURITY.md`.
 6. **Reserved extension point: bounded plan-level capability leases.** The owner's preferred
@@ -69,13 +83,21 @@ from the explanation alone.
    reserved for the P3-05 ADR. It would extend `evaluate` with an optional keyword argument
    and report unmet lease limits through `missing_requirements`. P3-01 deliberately does not
    implement it.
+7. **In-process trust boundary.** `policy.py` snapshots `FORBIDDEN` and `REQUIRED_LEVEL` into
+   private immutable copies at import, so rebinding `harness.actions.FORBIDDEN` or
+   `REQUIRED_LEVEL` later cannot change a decision. This guards against accidental mutation,
+   not against hostile code in the same interpreter, which can always reach private state
+   (for example via `gc` or `object.__setattr__`). Isolating untrusted code is the job of the
+   runner's process or sandbox boundary (P3-05), not of `policy.py`.
 
 ## Consequences
 
 - Positive:
   - Every action has one machine decision with a human-readable explanation.
   - The FR-5 invariant (no Level 3 `ALLOW` without approval) and the Decision 2 ceiling are
-    proven over the full `Action x AutonomyLevel x {False, True}` matrix.
+    proven over the full `Action x AutonomyLevel x {False, True}` matrix, and malformed
+    inputs (non-bool approval, non-`Action` actions, non-`AutonomyLevel` levels) are proven
+    to return `DENY`.
   - `SECURITY.md` and the catalog cannot drift silently.
 - Negative:
   - A new action needs a catalog entry, a `SECURITY.md` statement and the parity table in
@@ -94,5 +116,5 @@ from the explanation alone.
 - **Calling Python from `.githooks/pre-push`:** rejected. It is slower, couples the hook to
   the virtual environment, and adds no guarantee over the parity tests.
 - **A policy DSL or external engine (OPA/Rego, YAML rules):** rejected. It adds a dependency
-  and a second language for a 25-action catalog that typed Python covers with full static
-  checking.
+  and a second language for a 26-action catalog (16 permitted, 10 forbidden) that typed
+  Python covers with full static checking.

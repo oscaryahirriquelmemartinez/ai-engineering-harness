@@ -49,6 +49,8 @@ class Action(StrEnum):
     """Call an external API with real-world side effects (messages, payments, tickets)."""
     INVOKE_AGENT_CLI = "invoke_agent_cli"
     """Launch an external agent CLI, only through the P3-05 adapter (Decision 3)."""
+    DESTRUCTIVE_LOCAL_OPERATION = "destructive_local_operation"
+    """Irreversibly discard local work, for example ``git reset --hard`` or ``rm -rf``."""
     PUSH_MAIN = "push_main"
     """Push directly to ``main`` instead of merging a pull request."""
     DELETE_MAIN = "delete_main"
@@ -88,6 +90,7 @@ REQUIRED_LEVEL: Final[Mapping[Action, AutonomyLevel]] = MappingProxyType(
         Action.DEPLOY: AutonomyLevel.EXTERNAL_SIDE_EFFECTS,
         Action.CALL_EXTERNAL_API: AutonomyLevel.EXTERNAL_SIDE_EFFECTS,
         Action.INVOKE_AGENT_CLI: AutonomyLevel.EXTERNAL_SIDE_EFFECTS,
+        Action.DESTRUCTIVE_LOCAL_OPERATION: AutonomyLevel.EXTERNAL_SIDE_EFFECTS,
     }
 )
 """Minimum autonomy level each non-forbidden action requires (read-only view)."""
@@ -112,7 +115,8 @@ FORBIDDEN: Final[frozenset[Action]] = frozenset(
 def required_level(action: Action) -> AutonomyLevel | None:
     """Return the level ``action`` requires, or ``None`` when it is forbidden.
 
-    An action missing from both tables raises ``KeyError``, so a catalog gap fails closed.
+    An action missing from both tables raises ``KeyError``. ``harness.policy.evaluate`` does
+    not call this helper: it checks classification itself and returns ``Verdict.DENY``.
     """
     if action in FORBIDDEN:
         return None

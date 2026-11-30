@@ -61,8 +61,9 @@ and calling external services are Level 3.
 - Pin every GitHub Action to a full commit SHA with a version comment.
 - Never modify `git config` (local or global) except `core.hooksPath` via
   `scripts/install-hooks.sh`; pass identity with `git -c` per commit.
-- Never use `--force`, `--no-verify`, `git reset --hard` or `rm -rf` without explicit
-  human approval.
+- Never use `--force`, `--force-with-lease` or `--no-verify`; no approval unlocks them.
+- `git reset --hard`, `rm -rf` and other destructive local operations are Level 3
+  (`destructive_local_operation`): each needs explicit human approval.
 - Never commit secrets; `.env*` files are ignored.
 
 ## References

@@ -54,8 +54,9 @@ Action ──> required_level() ──> evaluate(action, granted, human_approved
                                   4. otherwise            -> ALLOW
 ```
 
-- `Decision` is a frozen, slotted receipt: `action`, `granted`, `required`, `verdict`,
-  `reason` and `missing_requirements`.
+- `Decision` is a frozen, slotted, self-validating receipt: `action`, `granted`, `required`,
+  `verdict`, `reason`, `missing_requirements`, `human_approved`, `rule`, `policy_version`
+  and `schema_version`, with a JSON-safe `to_dict()`.
 - `actions.py` and `policy.py` perform no I/O and read no clock or randomness, so the same
   inputs always give equal receipts.
 - There is no runtime consumer yet. P3-03 (loop controller) and P3-05 (agent CLI adapter)
