@@ -4,14 +4,18 @@
 calls this module twice:
 
 - ``static`` before lint: ``[tool.ruff]``, ``[tool.mypy]`` and ``[tool.pytest]`` in
-  ``pyproject.toml`` were not weakened against ``BASE``; no shadow configuration file exists
+  ``pyproject.toml`` were not weakened against ``BASE``; every other ``[tool.*]`` table and
+  ``[build-system]`` are unchanged (``exclude-newer`` may only move to a date outside the
+  cooldown); ``uv.lock`` takes every package from a ``BASE`` registry and host and does not
+  downgrade the gate tools; no shadow configuration file or interpreter start-up hook exists
   anywhere in the tree; no symlink escapes the repository or points at a protected path; and
   the committed test floor did not decrease.
 - ``tests`` after pytest: the JUnit report shows zero failures, errors and skips, pytest
   exited 0, and the number of passed tests reaches the floor.
 
 The module uses only the standard library, never starts a process and imports nothing from
-``harness``, so CI can run ``main``'s copy of it in isolation (``python -I verifier_guard.py``)
+``harness``, so CI can run ``main``'s copy of it in isolation (``python -I -S
+verifier_guard.py``: ``-S`` skips ``site``, so no ``.pth`` path or ``sitecustomize`` runs)
 against a pull request. All git calls live in ``scripts/verify.sh``. Every unreadable or
 malformed input fails closed. See ``docs/architecture/ADR/0003-verifier-integrity-guard.md``.
 """
@@ -25,21 +29,29 @@ import unicodedata
 import xml.etree.ElementTree as ET
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import Final
+from urllib.parse import urlsplit
 
 __all__ = [
     "ADDOPTS_TIGHTEN_OK",
+    "DEPENDENCY_FILES",
+    "EXCLUDE_NEWER_COOLDOWN",
     "FLOOR_PATH",
+    "GATE_TOOLS",
     "GUARDED_TABLES",
     "GUARD_VERSION",
+    "LOCK_PATH",
     "MAX_JUNIT_BYTES",
     "MONOTONE_LIST_KEYS",
+    "PINNED_TABLES",
     "PROTECTED_DIRS",
     "PROTECTED_FILES",
     "SHADOW_CONFIG_NAMES",
     "SILENCER_KEYS",
+    "STARTUP_HOOK_MODULES",
     "SYMLINK_SENSITIVE_DIRS",
     "SYMLINK_SENSITIVE_FILES",
     "TIGHTEN_BOOLS",
@@ -52,10 +64,14 @@ __all__ = [
     "canonical_path",
     "check_floor_monotonic",
     "check_test_results",
+    "diff_lockfile",
+    "diff_pinned_config",
     "diff_tool_config",
     "find_shadow_configs",
+    "find_startup_hooks",
     "find_unsafe_symlinks",
     "is_protected_path",
+    "load_lockfile",
     "load_pyproject",
     "main",
     "parse_floor",
@@ -66,11 +82,14 @@ __all__ = [
     "run_tests",
 ]
 
-GUARD_VERSION: Final[str] = "1"
+GUARD_VERSION: Final[str] = "2"
 """Version of the guard rules; bump it whenever a verdict for some input changes."""
 
 FLOOR_PATH: Final[str] = "tests/TEST_FLOOR"
 """Committed minimum number of passing tests, relative to the repository root."""
+
+LOCK_PATH: Final[str] = "uv.lock"
+"""The lockfile ``uv run`` installs from, relative to the repository root."""
 
 MAX_JUNIT_BYTES: Final[int] = 16 * 1024 * 1024
 """Largest JUnit report the guard will parse."""
@@ -173,6 +192,21 @@ SHADOW_CONFIG_NAMES: Final[frozenset[str]] = frozenset(
 )
 """Configuration files that could override ``pyproject.toml``; forbidden at any depth."""
 
+STARTUP_HOOK_MODULES: Final[frozenset[str]] = frozenset(
+    canonical_name(name) for name in ("sitecustomize", "usercustomize")
+)
+"""Modules ``site`` imports at interpreter start-up; forbidden at any depth, in any form.
+
+uv installs the project in editable mode through a ``.pth`` file that puts ``src/`` on
+``sys.path``, so a ``src/sitecustomize.py`` would run inside mypy, pytest and any guard
+started without ``-S``. Files (``.py``, ``.pyc``, extension modules) and packages match.
+"""
+
+DEPENDENCY_FILES: Final[frozenset[str]] = _canonical_set(
+    ("pyproject.toml", LOCK_PATH, ".python-version")
+)
+"""Files that choose the toolchain; a change is announced to reviewers as a notice."""
+
 ROOT_PYPROJECT: Final[str] = "pyproject.toml"
 PRUNED_ROOT_DIRS: Final[frozenset[str]] = frozenset(
     canonical_name(name)
@@ -186,6 +220,20 @@ GUARDED_TABLES: Final[tuple[tuple[str, ...], ...]] = (
     ("tool", "pytest"),
 )
 """``pyproject.toml`` tables whose changes against ``BASE`` must only tighten the gates."""
+
+PINNED_TABLES: Final[tuple[tuple[str, ...], ...]] = (("build-system",), ("tool",))
+"""Tables that must equal ``BASE``, except the ``GUARDED_TABLES`` below ``tool``.
+
+They choose the build backend, the package sources and every other tool's configuration,
+so any change fails closed. The one allowed change is ``[tool.uv] exclude-newer``.
+"""
+
+EXCLUDE_NEWER_KEY: Final[tuple[str, ...]] = ("tool", "uv", "exclude-newer")
+EXCLUDE_NEWER_COOLDOWN: Final[timedelta] = timedelta(days=7)
+"""``exclude-newer`` must lie at least this far in the past when it changes (AGENTS.md)."""
+
+GATE_TOOLS: Final[tuple[str, ...]] = ("mypy", "pytest", "ruff")
+"""Packages that run the gates; ``uv.lock`` must keep exactly one, never older than ``BASE``."""
 
 SILENCER_KEYS: Final[frozenset[str]] = frozenset(
     {
@@ -244,6 +292,8 @@ class ViolationCode(StrEnum):
     CONFIG_WEAKENED = "config_weakened"
     CONFIG_UNRECOGNIZED_CHANGE = "config_unrecognized_change"
     SHADOW_CONFIG = "shadow_config"
+    STARTUP_HOOK = "startup_hook"
+    TOOLCHAIN_CHANGED = "toolchain_changed"
     UNSAFE_SYMLINK = "unsafe_symlink"
     FLOOR_INVALID = "floor_invalid"
     FLOOR_DECREASED = "floor_decreased"
@@ -547,6 +597,216 @@ def diff_tool_config(
     return tuple(violations)
 
 
+def _pinned_view(document: Mapping[str, object]) -> dict[KeyPath, object]:
+    view: dict[KeyPath, object] = {}
+    guarded_tools = {table[1] for table in GUARDED_TABLES if table[0] == "tool"}
+    for table in PINNED_TABLES:
+        node = document.get(table[0])
+        if table == ("tool",) and isinstance(node, dict):
+            for name, item in node.items():
+                if str(name) not in guarded_tools:
+                    _flatten(item, ("tool", str(name)), view)
+        elif node is not None:
+            _flatten(node, table, view)
+    return view
+
+
+def _parse_timestamp(value: object) -> datetime | None:
+    if type(value) is not str:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+def _check_exclude_newer(head: object, now: datetime) -> Violation | None:
+    if head is None:
+        return _weakened(EXCLUDE_NEWER_KEY, "supply-chain cooldown removed")
+    cutoff = _parse_timestamp(head)
+    if cutoff is None:
+        return _unrecognized(EXCLUDE_NEWER_KEY, f"not an RFC 3339 timestamp: {head!r}")
+    if cutoff > now - EXCLUDE_NEWER_COOLDOWN:
+        return _weakened(
+            EXCLUDE_NEWER_KEY,
+            f"{head} is less than {EXCLUDE_NEWER_COOLDOWN.days} days before {now:%Y-%m-%d}",
+        )
+    return None
+
+
+def diff_pinned_config(
+    base: Mapping[str, object], head: Mapping[str, object], *, now: datetime
+) -> tuple[Violation, ...]:
+    """Require ``[build-system]`` and the unguarded ``[tool.*]`` tables to equal ``BASE``.
+
+    ``[tool.uv] exclude-newer`` may change to a timestamp at least ``EXCLUDE_NEWER_COOLDOWN``
+    before ``now``; removing it, or moving it closer, is ``config_weakened``. Any other
+    difference, including a new table such as ``[tool.uv.sources]``, is
+    ``config_unrecognized_change``.
+    """
+    if type(now) is not datetime or now.tzinfo is None:
+        raise GuardInputError("invalid_input", "now must be a timezone-aware datetime")
+    base_view, head_view = _pinned_view(base), _pinned_view(head)
+    violations: list[Violation] = []
+    for path in sorted(base_view.keys() | head_view.keys()):
+        base_value, head_value = base_view.get(path), head_view.get(path)
+        if path in base_view and path in head_view and base_value == head_value:
+            continue
+        if path == EXCLUDE_NEWER_KEY:
+            found = _check_exclude_newer(head_value, now)
+        elif path not in head_view:
+            found = _unrecognized(path, "removed")
+        elif path not in base_view:
+            found = _unrecognized(path, "key added")
+        else:
+            found = _unrecognized(path, f"value changed from {base_value!r} to {head_value!r}")
+        if found is not None:
+            violations.append(found)
+    return tuple(violations)
+
+
+# --- uv.lock -----------------------------------------------------------------------------------
+
+
+def load_lockfile(data: bytes) -> tuple[dict[str, object], ...]:
+    """Parse ``uv.lock`` bytes into its ``[[package]]`` entries, failing closed.
+
+    Every entry must have a ``str`` name and version and a table ``source``.
+    """
+    try:
+        document = tomllib.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise GuardInputError("invalid_lock", str(exc)) from exc
+    packages = document.get("package")
+    if not isinstance(packages, list) or not packages:
+        raise GuardInputError("invalid_lock", "no [[package]] entries")
+    entries: list[dict[str, object]] = []
+    for package in packages:
+        if (
+            not isinstance(package, dict)
+            or type(package.get("name")) is not str
+            or type(package.get("version")) is not str
+            or not isinstance(package.get("source"), dict)
+        ):
+            raise GuardInputError("invalid_lock", f"malformed [[package]] entry {package!r:.80}")
+        entries.append(package)
+    return tuple(entries)
+
+
+def _registry(source: object) -> str | None:
+    if isinstance(source, dict) and source.keys() == {"registry"}:
+        registry = source["registry"]
+        return registry if type(registry) is str else None
+    return None
+
+
+def _artifacts(package: Mapping[str, object]) -> list[object]:
+    artifacts: list[object] = []
+    sdist = package.get("sdist")
+    if sdist is not None:
+        artifacts.append(sdist)
+    wheels = package.get("wheels")
+    if wheels is not None:
+        artifacts.extend(wheels if isinstance(wheels, list) else [wheels])
+    return artifacts
+
+
+def _artifact_host(artifact: object) -> str | None:
+    """Return the host of an ``https`` artifact URL, else ``None``."""
+    url = artifact.get("url") if isinstance(artifact, dict) else None
+    if type(url) is not str:
+        return None
+    parts = urlsplit(url)
+    return parts.netloc if parts.scheme == "https" and parts.netloc else None
+
+
+def _release(version: str) -> tuple[int, ...] | None:
+    parts = version.split(".")
+    if not all(part and set(part) <= ASCII_DIGITS for part in parts):
+        return None
+    return tuple(int(part) for part in parts)
+
+
+def _toolchain(name: str, detail: str) -> Violation:
+    return Violation(
+        code=ViolationCode.TOOLCHAIN_CHANGED, path=LOCK_PATH, detail=f"{name}: {detail}"
+    )
+
+
+def _check_package_source(
+    package: Mapping[str, object],
+    base_packages: Sequence[Mapping[str, object]],
+    registries: frozenset[str],
+    hosts: frozenset[str],
+) -> Violation | None:
+    name, source = str(package["name"]), package["source"]
+    registry = _registry(source)
+    if registry is None:
+        trusted = any(base["name"] == name and base["source"] == source for base in base_packages)
+        return None if trusted else _toolchain(name, f"source {source!r} is not a BASE registry")
+    if registry not in registries:
+        return _toolchain(name, f"registry {registry!r} is not used at BASE")
+    for artifact in _artifacts(package):
+        host = _artifact_host(artifact)
+        if host is None or host not in hosts:
+            return _toolchain(name, f"artifact not served over https from a BASE host: {host!r}")
+    return None
+
+
+def _check_gate_tool(
+    name: str,
+    base_packages: Sequence[Mapping[str, object]],
+    head_packages: Sequence[Mapping[str, object]],
+) -> Violation | None:
+    base_entries = [package for package in base_packages if package["name"] == name]
+    head_entries = [package for package in head_packages if package["name"] == name]
+    if len(base_entries) != 1:
+        raise GuardInputError("invalid_base_lock", f"BASE must lock exactly one {name}")
+    if len(head_entries) != 1:
+        return _toolchain(name, f"locked {len(head_entries)} times, expected exactly once")
+    base_version, head_version = str(base_entries[0]["version"]), str(head_entries[0]["version"])
+    if head_version == base_version:
+        return None
+    base_release, head_release = _release(base_version), _release(head_version)
+    if base_release is None or head_release is None:
+        return _toolchain(name, f"version {base_version} -> {head_version} is not plain X.Y.Z")
+    if head_release < base_release:
+        return _toolchain(name, f"downgraded from {base_version} to {head_version}")
+    return None
+
+
+def diff_lockfile(
+    base: Sequence[Mapping[str, object]], head: Sequence[Mapping[str, object]]
+) -> tuple[Violation, ...]:
+    """Require ``uv.lock`` to keep the toolchain it had at ``BASE``.
+
+    Every package must come from a registry ``BASE`` already uses, with every artifact URL on
+    ``https`` and on a host ``BASE`` already uses, or keep exactly the non-registry source it
+    had at ``BASE`` (the editable project itself). Each of ``GATE_TOOLS`` must be locked
+    exactly once and never at a lower version. Anything else is ``toolchain_changed``.
+    """
+    registries = frozenset(
+        registry for package in base if (registry := _registry(package["source"])) is not None
+    )
+    hosts = frozenset(
+        host
+        for package in base
+        for artifact in _artifacts(package)
+        if (host := _artifact_host(artifact)) is not None
+    )
+    violations: list[Violation] = []
+    for package in head:
+        found = _check_package_source(package, base, registries, hosts)
+        if found is not None:
+            violations.append(found)
+    for name in GATE_TOOLS:
+        found = _check_gate_tool(name, base, head)
+        if found is not None:
+            violations.append(found)
+    return tuple(violations)
+
+
 # --- working tree ------------------------------------------------------------------------------
 
 
@@ -595,6 +855,27 @@ def find_shadow_configs(root: Path) -> tuple[Violation, ...]:
                         code=ViolationCode.SHADOW_CONFIG,
                         path=_relative(root, dirpath, name),
                         detail="configuration file could override pyproject.toml",
+                    )
+                )
+    return tuple(violations)
+
+
+def find_startup_hooks(root: Path) -> tuple[Violation, ...]:
+    """Return every ``sitecustomize``/``usercustomize`` module or package below ``root``.
+
+    The module name is the part of the canonical file name before the first dot, so
+    ``SiteCustomize.py``, ``sitecustomize.pyc``, ``sitecustomize.cpython-312-darwin.so`` and a
+    ``sitecustomize/`` package all match.
+    """
+    violations: list[Violation] = []
+    for dirpath, dirnames, filenames in _walk(root):
+        for name in (*dirnames, *filenames):
+            if canonical_name(name).split(".", 1)[0] in STARTUP_HOOK_MODULES:
+                violations.append(
+                    Violation(
+                        code=ViolationCode.STARTUP_HOOK,
+                        path=_relative(root, dirpath, name),
+                        detail="interpreter start-up hook would run inside the gate tools",
                     )
                 )
     return tuple(violations)
@@ -777,21 +1058,29 @@ def _read_bytes(path: Path, what: str) -> bytes:
         raise GuardInputError("unreadable_input", f"cannot read {what}: {exc}") from exc
 
 
-def run_static(*, repo: Path, base_dir: Path, index: Path, changed: Path) -> tuple[Violation, ...]:
+def run_static(
+    *, repo: Path, base_dir: Path, index: Path, changed: Path, now: datetime | None = None
+) -> tuple[Violation, ...]:
     """Run every check that needs no test run.
 
-    ``base_dir`` holds ``pyproject.toml`` from ``BASE`` (required) and ``TEST_FLOOR`` when
-    ``BASE`` has one. ``index`` is ``git ls-files -s -z`` output. ``changed`` is
-    ``git diff --name-only -z BASE HEAD`` output, used only for the reviewer notice.
+    ``base_dir`` holds ``pyproject.toml`` and ``uv.lock`` from ``BASE`` (both required) and
+    ``TEST_FLOOR`` when ``BASE`` has one. ``index`` is ``git ls-files -s -z`` output.
+    ``changed`` is ``git diff --name-only -z BASE HEAD`` output, used only for the reviewer
+    notice. ``now`` (default: the current UTC time) dates the ``exclude-newer`` cooldown.
     """
     del changed  # read by main() for the non-blocking notice
     base = load_pyproject(_read_bytes(base_dir / ROOT_PYPROJECT, "BASE pyproject.toml"))
     head = load_pyproject(_read_bytes(repo / ROOT_PYPROJECT, "pyproject.toml"))
+    base_lock = load_lockfile(_read_bytes(base_dir / LOCK_PATH, "BASE uv.lock"))
+    head_lock = load_lockfile(_read_bytes(repo / LOCK_PATH, "uv.lock"))
     tracked = parse_index_symlinks(_read_bytes(index, "git index listing"))
     violations = [
         *find_shadow_configs(repo),
+        *find_startup_hooks(repo),
         *find_unsafe_symlinks(repo, tracked),
         *diff_tool_config(base, head),
+        *diff_pinned_config(base, head, now=datetime.now(UTC) if now is None else now),
+        *diff_lockfile(base_lock, head_lock),
     ]
     head_floor = _read_floor(repo / FLOOR_PATH)
     base_floor_file = base_dir / "TEST_FLOOR"
@@ -835,10 +1124,19 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _is_dependency_file(path: str) -> bool:
+    try:
+        return canonical_path(path) in DEPENDENCY_FILES
+    except GuardInputError:
+        return False
+
+
 def _notice_protected_changes(changed: Path, base_dir: Path) -> None:
     names = [os.fsdecode(raw) for raw in _read_bytes(changed, "changed paths").split(b"\x00")]
     for path in protected_changes(name for name in names if name):
         print(f"verifier-guard: NOTICE protected path changed vs BASE: {path}", file=sys.stderr)
+    for path in sorted({name for name in names if _is_dependency_file(name)}):
+        print(f"verifier-guard: NOTICE dependency file changed vs BASE: {path}", file=sys.stderr)
     if not (base_dir / "TEST_FLOOR").exists():
         print(
             f"verifier-guard: NOTICE BASE has no {FLOOR_PATH}; bootstrap floor 0",

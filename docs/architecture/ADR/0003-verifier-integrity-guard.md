@@ -40,6 +40,21 @@ work was done.
      narrowing a silencer, or adding `--strict-markers`/`--strict-config`/`-ra`. Any other
      change is `config_unrecognized_change`: the guard fails closed on what it does not
      understand.
+   - **Pinned tables.** `[build-system]` and every `[tool.*]` table other than the three
+     above must equal `BASE`, so `[tool.uv.sources]`, `override-dependencies`, an index or
+     an in-tree build backend cannot swap the toolchain. The one allowed change is
+     `[tool.uv] exclude-newer`, which may only move to an RFC 3339 timestamp at least 7 days
+     before the current UTC time; removing it or moving it closer is `config_weakened`.
+     Anything else is `config_unrecognized_change`.
+   - **Lockfile toolchain.** `uv.lock` at `BASE` is required. Every package must come from
+     a registry `BASE` already uses, with every artifact URL on `https` and a host `BASE`
+     already uses, or keep the exact non-registry source it had (the editable project).
+     `ruff`, `mypy` and `pytest` must be locked exactly once and never at a lower version.
+     Violations are `toolchain_changed`.
+   - **Start-up hooks.** `sitecustomize` and `usercustomize` modules or packages, in any
+     case or form (`.py`, `.pyc`, extension module, directory), are `startup_hook` at any
+     depth. uv's editable install puts `src/` on `sys.path` through a `.pth` file, so such a
+     module would run inside mypy and pytest.
    - **Shadow configuration.** `ruff.toml`, `.ruff.toml`, `mypy.ini`, `.mypy.ini`,
      `pytest.ini`, `.pytest.ini`, `pytest.toml`, `.pytest.toml`, `setup.cfg`, `tox.ini`,
      `.flake8`, `.coveragerc`, and any `pyproject.toml` outside the root, are rejected at any
@@ -69,12 +84,15 @@ work was done.
    `evaluate()` changes.
 7. **Trusted copy in CI.** GitHub runs the workflow of the pull request itself. A separate CI
    step therefore runs the guard as it exists on the target branch
-   (`git show origin/main:src/harness/verifier_guard.py`, `python -I`) against the PR, both
-   stages. On the bootstrap PR that introduces the guard, the step logs a notice and skips.
+   (`git show origin/main:src/harness/verifier_guard.py`, `python -I -S`) against the PR,
+   both stages. On the bootstrap PR that introduces the guard, the step logs a notice and skips.
 8. **Hardening of `verify.sh`.** `PYTEST_ADDOPTS` and `PYTEST_PLUGINS` are unset. ruff, mypy
    and pytest receive the root `pyproject.toml` explicitly. The guard runs by file path
-   under `python -I`, so a module planted next to it cannot shadow the standard library.
-   Changed protected paths are printed as a non-blocking notice for reviewers.
+   under `python -I -S`. `-I` keeps its directory, `PYTHON*` variables and the user site
+   off `sys.path`. `-S` skips `site` entirely, because `-I` alone still processes the
+   venv's `.pth` files (uv's editable install adds `src/`) and imports `sitecustomize`.
+   Changed protected paths and dependency files are printed as a non-blocking notice for
+   reviewers.
 
 ## Consequences
 
@@ -96,6 +114,11 @@ work was done.
     notice are the controls.
   - A `conftest.py` hook can rewrite test outcomes; the cross-checked JUnit counts only
     narrow this. Inline `# noqa` and `# type: ignore` are not tracked by the guard.
+  - mypy and pytest run with `site`, so `src/` is on their `sys.path`. A module there named
+    like one of their optional imports would run inside them. The guard itself is immune
+    (`-S`), and `sitecustomize`/`usercustomize` are rejected.
+  - A new PyPI dependency can register a pytest plugin through entry points, like a
+    `conftest.py`. The dependency-file notice flags it for review.
   - `policy.py` and `actions.py` are not hard-blocked, because P3-03 and P3-05 will extend
     them.
   - Locally, `VERIFY_BASE_REF` is chosen by whoever runs the script. It must still be an

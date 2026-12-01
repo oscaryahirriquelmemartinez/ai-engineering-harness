@@ -51,9 +51,13 @@ shared table of pushes and deletions and requires both outcomes.
 ## Verifier integrity (P3-02)
 
 The verifier integrity guard ([ADR 0003](../architecture/ADR/0003-verifier-integrity-guard.md))
-runs inside `scripts/verify.sh` against `BASE`. It rejects weakened `[tool.*]` tables,
-shadow configuration files, symlinks out of the repository or onto protected paths, skipped
-or xfailed tests, and a test count or floor below `tests/TEST_FLOOR`. On pull requests CI
+runs inside `scripts/verify.sh` against `BASE`, under `python -I -S` so that no `.pth` path
+or `sitecustomize` from the tree runs inside it. It rejects weakened `[tool.ruff]`,
+`[tool.mypy]` and `[tool.pytest]` tables, any change to `[build-system]` or another
+`[tool.*]` table (only `[tool.uv] exclude-newer` may move, to at least 7 days in the past),
+a `uv.lock` that swaps or downgrades the toolchain, shadow configuration files,
+`sitecustomize`/`usercustomize` modules, symlinks out of the repository or onto protected
+paths, skipped or xfailed tests, and a test count or floor below `tests/TEST_FLOOR`. On pull requests CI
 also runs the guard copy from the target branch, so a pull request cannot loosen the guard
 that judges it. `tests/unit/test_verify_sabotage.py` proves each attack fails.
 
@@ -66,6 +70,10 @@ Residual risks:
 - A `conftest.py` hook can rewrite test outcomes. The cross-checked JUnit counts narrow this
   but do not close it.
 - Inline `# noqa` and `# type: ignore` are a review rule, not a guard check.
+- mypy and pytest run with `site`, so `src/` is on their `sys.path`; a module named like one
+  of their optional imports would run inside them. A new PyPI dependency can register a
+  pytest plugin. Both reach review through the changed-file notices; the guard itself runs
+  without `site`.
 - `VERIFY_BASE_REF` is chosen by whoever runs `verify.sh` locally. CI sets it itself, and
   any value must be an ancestor of `HEAD`.
 

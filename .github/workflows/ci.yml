@@ -41,7 +41,8 @@ jobs:
 
       - name: Verifier integrity (trusted main copy)
         # GitHub runs this workflow from the pull request, so a PR could rewrite verify.sh or
-        # the guard. This step runs the guard as it exists on the target branch instead.
+        # the guard. This step runs the guard as it exists on the target branch instead, under
+        # `python -I -S` so no .pth path or sitecustomize from the pull request can reach it.
         if: github.event_name == 'pull_request'
         run: |
           set -euo pipefail
@@ -56,6 +57,7 @@ jobs:
           mkdir -p "${trusted}/base"
           git show "${VERIFY_BASE_REF}:${guard_path}" >"${trusted}/verifier_guard.py"
           git show "${base}:pyproject.toml" >"${trusted}/base/pyproject.toml"
+          git show "${base}:uv.lock" >"${trusted}/base/uv.lock"
           if git cat-file -e "${base}:tests/TEST_FLOOR" 2>/dev/null; then
             git show "${base}:tests/TEST_FLOOR" >"${trusted}/base/TEST_FLOOR"
           fi
@@ -63,14 +65,14 @@ jobs:
           git diff --name-only -z "$base" HEAD >"${trusted}/changed"
           export UV_LOCKED=1
           unset PYTEST_ADDOPTS PYTEST_PLUGINS
-          uv run python -I "${trusted}/verifier_guard.py" static --repo . \
+          uv run python -I -S "${trusted}/verifier_guard.py" static --repo . \
             --base-dir "${trusted}/base" --index "${trusted}/index" --changed "${trusted}/changed"
           set +e
           uv run pytest -q -c pyproject.toml -p no:cacheprovider -o junit_family=xunit2 \
             --junitxml="${trusted}/junit.xml"
           pytest_exit=$?
           set -e
-          uv run python -I "${trusted}/verifier_guard.py" tests --repo . \
+          uv run python -I -S "${trusted}/verifier_guard.py" tests --repo . \
             --junit "${trusted}/junit.xml" --pytest-exit "$pytest_exit"
 
       - name: Run quality gates

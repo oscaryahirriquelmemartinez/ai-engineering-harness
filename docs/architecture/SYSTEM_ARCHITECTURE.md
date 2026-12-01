@@ -30,7 +30,7 @@ GitHub Actions (ci.yml, SHA-pinned, contents: read, plus trusted guard copy from
 | `src/harness/autonomy.py` | `AutonomyLevel` and `requires_human_approval()` |
 | `src/harness/actions.py` | Immutable `Action` catalog: `REQUIRED_LEVEL` and `FORBIDDEN` partition |
 | `src/harness/policy.py` | Pure, fail-closed `evaluate()` returning `Decision` receipts ([ADR 0002](ADR/0002-policy-as-code.md)) |
-| `src/harness/verifier_guard.py` | Stdlib-only guard: anti-weakening, shadow configs, symlinks, JUnit and floor checks ([ADR 0003](ADR/0003-verifier-integrity-guard.md)) |
+| `src/harness/verifier_guard.py` | Stdlib-only guard run under `python -I -S`: anti-weakening, pinned `[build-system]`/`[tool.*]`, `uv.lock` toolchain, shadow configs, start-up hooks, symlinks, JUnit and floor checks ([ADR 0003](ADR/0003-verifier-integrity-guard.md)) |
 | `src/harness/path_gate.py` | `evaluate_path_edit()`: protected gate paths are `TAMPER_WITH_VERIFICATION_GATES` |
 | `tests/TEST_FLOOR` | Committed minimum number of passing tests; may only rise |
 | `tests/unit/` | Unit tests for the package |

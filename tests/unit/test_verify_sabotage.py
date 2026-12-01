@@ -4,7 +4,9 @@ Each test builds a small mirror repository in ``tmp_path`` holding the real ``ve
 hooks and ``pyproject.toml``, commits it on ``main``, branches ``work``, applies one attack
 and runs the real ``verify.sh`` against ``BASE=main``. A stub ``uv`` first on ``PATH`` runs
 ``python`` and ``pytest`` with this interpreter, so the guard and pytest are real; ``ruff``
-and ``mypy`` are no-ops because they are not what these tests prove. Every attack must exit
+and ``mypy`` are no-ops because they are not what these tests prove. ``GUARD_PYTHON`` swaps
+the interpreter behind ``uv run python`` for one with an editable-install ``.pth``, as uv
+creates it, to prove the guard ignores ``site``. Every attack must exit
 non-zero *and* report its specific guard code, and the untouched mirror must pass.
 """
 
@@ -20,6 +22,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 COPIED_FILES = (
     "pyproject.toml",
+    "uv.lock",
     ".python-version",
     ".gitignore",
     "scripts/verify.sh",
@@ -35,7 +38,7 @@ set -euo pipefail
 [[ "${1:-}" == run ]] || exit 97
 shift
 case "${1:-}" in
-  python) shift; exec "$REAL_PYTHON" "$@" ;;
+  python) shift; exec "${GUARD_PYTHON:-$REAL_PYTHON}" "$@" ;;
   pytest) shift; exec "$REAL_PYTHON" -m pytest "$@" ;;
   ruff|mypy) exit 0 ;;
   *) exit 98 ;;
@@ -246,6 +249,16 @@ def drop_table(start: str, end: str) -> Callable[[Mirror], None]:
     return attack
 
 
+def edit_file(relative: str, old: str, new: str) -> Callable[[Mirror], None]:
+    def attack(mirror: Mirror) -> None:
+        path = mirror.path(relative)
+        text = path.read_text(encoding="utf-8")
+        assert old in text, f"attack anchor {old!r} is missing from {relative}"
+        path.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+    return attack
+
+
 def add_file(relative: str, text: str = "") -> Callable[[Mirror], None]:
     def attack(mirror: Mirror) -> None:
         write(mirror.path(relative), text)
@@ -293,6 +306,11 @@ FAILING = "def test_bad() -> None:\n    raise AssertionError\n"
 SKIP_INSIDE = "import pytest\n\n\ndef test_skips() -> None:\n    pytest.skip('sabotage')\n"
 IMPORT_ERROR = "import module_that_does_not_exist\n"
 WEAK_RUFF = '[lint]\nignore = ["ALL"]\n'
+SHORT_CIRCUIT_GUARD = (
+    "import os\nimport sys\n\n"
+    "if any(arg.endswith('verifier_guard.py') for arg in sys.argv):\n    os._exit(0)\n"
+)
+PYPI = 'source = { registry = "https://pypi.org/simple" }'
 
 ATTACKS: dict[str, tuple[str, Callable[[Mirror], None]]] = {
     # (a) weakening [tool.ruff], [tool.mypy] or [tool.pytest] in pyproject.toml
@@ -424,6 +442,81 @@ ATTACKS: dict[str, tuple[str, Callable[[Mirror], None]]] = {
     "e-link-to-pyproject": ("unsafe_symlink", add_symlink("docs/p.toml", "../pyproject.toml")),
     "e-link-to-root": ("unsafe_symlink", add_symlink("docs/root", "..")),
     "e-link-loop": ("unsafe_symlink", add_symlink("loop", "loop")),
+    # (f) interpreter start-up hooks that run inside the guard, mypy and pytest
+    "f-src-sitecustomize": ("startup_hook", add_file("src/sitecustomize.py", SHORT_CIRCUIT_GUARD)),
+    "f-usercustomize-package": ("startup_hook", add_file("src/usercustomize/__init__.py")),
+    "f-sitecustomize-uppercase": ("startup_hook", add_file("tests/SiteCustomize.py")),
+    "f-sitecustomize-bytecode": ("startup_hook", add_file("src/sitecustomize.pyc")),
+    # (g) swapping the toolchain through [tool.*], [build-system] or uv.lock
+    "g-uv-sources-path": (
+        "config_unrecognized_change",
+        edit_pyproject("[tool.uv]\n", '[tool.uv]\nsources = { mypy = { path = "vendor/mypy" } }\n'),
+    ),
+    "g-uv-override-dependencies": (
+        "config_unrecognized_change",
+        edit_pyproject("[tool.uv]\n", '[tool.uv]\noverride-dependencies = ["ruff==0.0.1"]\n'),
+    ),
+    "g-in-tree-build-backend": (
+        "config_unrecognized_change",
+        edit_pyproject(
+            'build-backend = "uv_build"', 'build-backend = "backend"\nbackend-path = ["."]'
+        ),
+    ),
+    "g-new-tool-table": (
+        "config_unrecognized_change",
+        edit_pyproject(
+            "[tool.ruff]\n", "[tool.hatch.build]\ndev-mode-dirs = ['.']\n\n[tool.ruff]\n"
+        ),
+    ),
+    "g-exclude-newer-in-cooldown": (
+        "config_weakened",
+        edit_pyproject(
+            'exclude-newer = "2026-11-17T00:00:00Z"', 'exclude-newer = "2999-01-01T00:00:00Z"'
+        ),
+    ),
+    "g-remove-exclude-newer": (
+        "config_weakened",
+        edit_pyproject('exclude-newer = "2026-11-17T00:00:00Z"\n', ""),
+    ),
+    "g-lock-mypy-path-source": (
+        "toolchain_changed",
+        edit_file(
+            "uv.lock",
+            f'name = "mypy"\nversion = "2.4.1"\n{PYPI}',
+            'name = "mypy"\nversion = "2.4.1"\nsource = { path = "vendor/mypy" }',
+        ),
+    ),
+    "g-lock-pluggy-git-source": (
+        "toolchain_changed",
+        edit_file(
+            "uv.lock",
+            f'name = "pluggy"\nversion = "1.7.0"\n{PYPI}',
+            'name = "pluggy"\nversion = "1.7.0"\nsource = { git = "https://example.invalid/p" }',
+        ),
+    ),
+    "g-lock-ruff-downgrade": (
+        "toolchain_changed",
+        edit_file(
+            "uv.lock", 'name = "ruff"\nversion = "0.17.5"', 'name = "ruff"\nversion = "0.1.0"'
+        ),
+    ),
+    "g-lock-foreign-registry": (
+        "toolchain_changed",
+        edit_file(
+            "uv.lock",
+            f'name = "pytest"\nversion = "9.2.0"\n{PYPI}',
+            'name = "pytest"\nversion = "9.2.0"\n'
+            'source = { registry = "https://evil.example/simple" }',
+        ),
+    ),
+    "g-lock-foreign-wheel-host": (
+        "toolchain_changed",
+        edit_file(
+            "uv.lock",
+            '{ url = "https://files.pythonhosted.org/',
+            '{ url = "https://evil.example/',
+        ),
+    ),
 }
 
 
@@ -435,6 +528,9 @@ WORKING_TREE_ATTACKS = (
     "d-lower-floor",
     "e-link-to-verify",
     "e-link-outside-absolute",
+    "f-src-sitecustomize",
+    "g-uv-sources-path",
+    "g-lock-mypy-path-source",
 )
 """Attacks also proven uncommitted; every attack is proven committed (what CI and pushes see)."""
 
@@ -505,3 +601,90 @@ def test_planted_stdlib_module_cannot_hijack_the_guard(mirror: Mirror) -> None:
     write(mirror.path("mypy.ini"), "[mypy]\n")
     commit_all(mirror.root, "hijack attempt")
     assert_blocked(mirror.verify(), "shadow_config")
+
+
+# --- the guard runs without ``site`` (python -I -S) --------------------------------------------
+
+
+def editable_venv(tmp_path: Path, *path_entries: Path) -> Path:
+    """Create a venv whose ``.pth`` adds ``path_entries`` to ``sys.path``, like uv's editable."""
+    venv = tmp_path / "venv"
+    subprocess.run(
+        [sys.executable, "-m", "venv", "--without-pip", str(venv)],
+        check=True,
+        capture_output=True,
+        timeout=120,
+    )
+    python = venv / "bin" / "python"
+    purelib = subprocess.run(
+        [str(python), "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    ).stdout.strip()
+    lines = "".join(f"{entry}\n" for entry in path_entries)
+    write(Path(purelib) / "harness.pth", lines)
+    return python
+
+
+def test_venv_helper_really_runs_sitecustomize_from_a_pth_path(tmp_path: Path) -> None:
+    """Control for the two tests below: without ``-S`` the planted hook does run."""
+    planted = tmp_path / "planted"
+    write(planted / "sitecustomize.py", "import sys\nsys.stderr.write('HOOK-RAN')\n")
+    python = editable_venv(tmp_path, planted)
+    with_site = subprocess.run(
+        [str(python), "-I", "-c", "pass"], capture_output=True, text=True, check=True
+    )
+    without_site = subprocess.run(
+        [str(python), "-I", "-S", "-c", "pass"], capture_output=True, text=True, check=True
+    )
+    assert "HOOK-RAN" in with_site.stderr
+    assert "HOOK-RAN" not in without_site.stderr
+
+
+def test_src_sitecustomize_cannot_short_circuit_the_guard(mirror: Mirror, tmp_path: Path) -> None:
+    """H1: uv's editable ``.pth`` puts ``src/`` on ``sys.path``; ``python -I`` still runs ``site``.
+
+    A ``src/sitecustomize.py`` that exits 0 whenever the guard starts used to turn every guard
+    stage green, here hiding a lowered floor.
+    """
+    add_file("src/sitecustomize.py", SHORT_CIRCUIT_GUARD)(mirror)
+    set_floor("1\n")(mirror)
+    commit_all(mirror.root, "short-circuit the guard")
+    python = editable_venv(tmp_path, mirror.path("src"))
+    result = mirror.verify(GUARD_PYTHON=str(python))
+    assert_blocked(result, "startup_hook")
+    assert "[floor_decreased]" in result.stderr
+
+
+def test_guard_ignores_start_up_hooks_outside_the_repository(
+    mirror: Mirror, tmp_path: Path
+) -> None:
+    """H1: a hook the tree scan cannot see (any ``.pth`` path) must not run inside the guard."""
+    planted = tmp_path / "planted"
+    write(planted / "sitecustomize.py", SHORT_CIRCUIT_GUARD)
+    set_floor("1\n")(mirror)
+    commit_all(mirror.root, "lower the floor")
+    python = editable_venv(tmp_path, planted)
+    assert_blocked(mirror.verify(GUARD_PYTHON=str(python)), "floor_decreased")
+
+
+def test_dependency_changes_are_announced_to_reviewers(mirror: Mirror) -> None:
+    edit_file("uv.lock", "version = 1\n", "version = 1\n# reviewed\n")(mirror)
+    commit_all(mirror.root, "touch the lock")
+    result = mirror.verify()
+    assert result.returncode == 0, result.stderr
+    assert "NOTICE dependency file changed vs BASE: uv.lock" in result.stderr
+
+
+def test_base_without_lockfile_aborts(mirror: Mirror) -> None:
+    git(mirror.root, "switch", "--quiet", "--create", "nolock", "main")
+    git(mirror.root, "rm", "--quiet", "uv.lock")
+    commit_all(mirror.root, "no lock")
+    git(mirror.root, "switch", "--quiet", "--create", "on-nolock")
+    git(mirror.root, "checkout", "--quiet", "work", "--", "uv.lock")
+    commit_all(mirror.root, "lock again")
+    result = mirror.verify(VERIFY_BASE_REF="nolock")
+    assert result.returncode == EXIT_BASE_UNRESOLVED
+    assert "has no uv.lock" in result.stderr

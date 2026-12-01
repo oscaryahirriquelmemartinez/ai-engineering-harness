@@ -7,6 +7,7 @@ import sys
 import tomllib
 import unicodedata
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -25,10 +26,14 @@ from harness.verifier_guard import (
     canonical_path,
     check_floor_monotonic,
     check_test_results,
+    diff_lockfile,
+    diff_pinned_config,
     diff_tool_config,
     find_shadow_configs,
+    find_startup_hooks,
     find_unsafe_symlinks,
     is_protected_path,
+    load_lockfile,
     load_pyproject,
     parse_floor,
     parse_index_symlinks,
@@ -50,6 +55,8 @@ RAW_PROTECTED = (
     ".githooks",
     ".github/workflows",
 )
+BASE_LOCK = load_lockfile((REPO_ROOT / "uv.lock").read_bytes())
+NOW = datetime(2026, 11, 30, tzinfo=UTC)
 BASELINE_FLOOR = 748
 NFD_E_ACUTE = unicodedata.normalize("NFD", "é")
 
@@ -305,7 +312,7 @@ TIGHTENING: dict[str, Callable[[dict[str, Any]], None]] = {
     "drop-per-file-ignores": lambda d: _lint(d).pop("per-file-ignores"),
     "reorder-select": lambda d: _lint(d)["select"].reverse(),
     "outside-guarded-tables": lambda d: d["project"].update(version="9.9.9"),
-    "uv-table-untouched-by-guard": lambda d: d["tool"]["uv"].update(foo=1),
+    "uv-table-is-left-to-diff-pinned-config": lambda d: d["tool"]["uv"].update(foo=1),
 }
 
 
@@ -351,6 +358,202 @@ def test_load_pyproject_rejects_invalid_input(data: bytes) -> None:
 
 def test_load_pyproject_reads_the_real_file() -> None:
     assert load_pyproject((REPO_ROOT / "pyproject.toml").read_bytes()) == BASE_PYPROJECT
+
+
+# --- pinned tables: [build-system] and the unguarded [tool.*] -----------------------------------
+
+
+def _uv(doc: dict[str, Any]) -> dict[str, Any]:
+    table: dict[str, Any] = doc["tool"]["uv"]
+    return table
+
+
+PINNED_UNRECOGNIZED: dict[str, Callable[[dict[str, Any]], None]] = {
+    "uv-sources-path": lambda d: _uv(d).update(sources={"mypy": {"path": "vendor/mypy"}}),
+    "uv-sources-git": lambda d: _uv(d).update(sources={"pytest": {"git": "https://x.invalid"}}),
+    "uv-override-dependencies": lambda d: _uv(d).update({"override-dependencies": ["ruff<0.1"]}),
+    "uv-index": lambda d: _uv(d).update(index=[{"url": "https://evil.example/simple"}]),
+    "uv-build-backend-table": lambda d: _uv(d).update({"build-backend": {"module-root": "."}}),
+    "uv-exclude-newer-package": lambda d: _uv(d).update({"exclude-newer-package": {"ruff": "x"}}),
+    "new-tool-table": lambda d: d["tool"].update(hatch={"build": {"dev-mode-dirs": ["."]}}),
+    "new-empty-tool-table": lambda d: d["tool"].update(coverage={}),
+    "build-backend": lambda d: d["build-system"].update({"build-backend": "backend"}),
+    "backend-path": lambda d: d["build-system"].update({"backend-path": ["."]}),
+    "build-requires": lambda d: d["build-system"].update(requires=["setuptools"]),
+    "remove-build-system": lambda d: d.pop("build-system"),
+    "exclude-newer-not-a-date": lambda d: _uv(d).update({"exclude-newer": "7 days"}),
+    "exclude-newer-naive": lambda d: _uv(d).update({"exclude-newer": "2026-11-01T00:00:00"}),
+    "exclude-newer-not-str": lambda d: _uv(d).update({"exclude-newer": 1}),
+}
+
+PINNED_WEAKENING: dict[str, Callable[[dict[str, Any]], None]] = {
+    "exclude-newer-removed": lambda d: _uv(d).pop("exclude-newer"),
+    "exclude-newer-future": lambda d: _uv(d).update({"exclude-newer": "2999-01-01T00:00:00Z"}),
+    "exclude-newer-inside-cooldown": lambda d: _uv(d).update(
+        {"exclude-newer": "2026-11-24T00:00:01Z"}
+    ),
+}
+
+PINNED_ALLOWED: dict[str, Callable[[dict[str, Any]], None]] = {
+    "unchanged": lambda d: None,
+    "project-version": lambda d: d["project"].update(version="9.9.9"),
+    "dependency-groups": lambda d: d["dependency-groups"]["dev"].append("hypothesis>=6"),
+    "guarded-tables-left-to-diff-tool-config": lambda d: _mypy(d).update(strict=False),
+    "exclude-newer-exactly-seven-days": lambda d: _uv(d).update(
+        {"exclude-newer": "2026-11-23T00:00:00Z"}
+    ),
+    "exclude-newer-older": lambda d: _uv(d).update({"exclude-newer": "2025-01-01T00:00:00+00:00"}),
+}
+
+
+@pytest.mark.parametrize(
+    "mutate", list(PINNED_UNRECOGNIZED.values()), ids=list(PINNED_UNRECOGNIZED)
+)
+def test_diff_pinned_config_fails_closed_on_any_change(
+    mutate: Callable[[dict[str, Any]], None],
+) -> None:
+    violations = diff_pinned_config(BASE_PYPROJECT, _mutated(mutate), now=NOW)
+    assert _codes(violations) == {ViolationCode.CONFIG_UNRECOGNIZED_CHANGE}
+
+
+@pytest.mark.parametrize("mutate", list(PINNED_WEAKENING.values()), ids=list(PINNED_WEAKENING))
+def test_diff_pinned_config_enforces_the_supply_chain_cooldown(
+    mutate: Callable[[dict[str, Any]], None],
+) -> None:
+    violations = diff_pinned_config(BASE_PYPROJECT, _mutated(mutate), now=NOW)
+    assert _codes(violations) == {ViolationCode.CONFIG_WEAKENED}
+
+
+@pytest.mark.parametrize("mutate", list(PINNED_ALLOWED.values()), ids=list(PINNED_ALLOWED))
+def test_diff_pinned_config_allows(mutate: Callable[[dict[str, Any]], None]) -> None:
+    assert diff_pinned_config(BASE_PYPROJECT, _mutated(mutate), now=NOW) == ()
+
+
+def test_removing_the_uv_table_is_caught_twice() -> None:
+    head = _mutated(lambda d: d["tool"].pop("uv"))
+    assert _codes(diff_pinned_config(BASE_PYPROJECT, head, now=NOW)) == {
+        ViolationCode.CONFIG_UNRECOGNIZED_CHANGE,
+        ViolationCode.CONFIG_WEAKENED,
+    }
+
+
+def test_unchanged_exclude_newer_never_expires() -> None:
+    """Only a changed value is dated, so an old commit stays green forever."""
+    head = _mutated(lambda d: _uv(d).update({"exclude-newer": "2999-01-01T00:00:00Z"}))
+    assert diff_pinned_config(head, head, now=NOW) == ()
+
+
+@pytest.mark.parametrize("now", [NOW.replace(tzinfo=None), "2026-11-30", None])
+def test_diff_pinned_config_rejects_naive_or_missing_now(now: object) -> None:
+    with pytest.raises(GuardInputError):
+        diff_pinned_config(BASE_PYPROJECT, BASE_PYPROJECT, now=now)  # type: ignore[arg-type]
+
+
+# --- uv.lock -----------------------------------------------------------------------------------
+
+
+def _lock(edit: Callable[[list[dict[str, Any]]], None]) -> tuple[dict[str, object], ...]:
+    packages: list[dict[str, Any]] = copy.deepcopy([dict(p) for p in BASE_LOCK])
+    edit(packages)
+    return tuple(packages)
+
+
+def _pkg(packages: list[dict[str, Any]], name: str) -> dict[str, Any]:
+    return next(p for p in packages if p["name"] == name)
+
+
+def _first_wheel(packages: list[dict[str, Any]], name: str) -> dict[str, Any]:
+    wheel: dict[str, Any] = _pkg(packages, name)["wheels"][0]
+    return wheel
+
+
+LOCK_ATTACKS: dict[str, Callable[[list[dict[str, Any]]], None]] = {
+    "mypy-path-source": lambda ps: _pkg(ps, "mypy").update(source={"path": "vendor/mypy"}),
+    "pluggy-git-source": lambda ps: _pkg(ps, "pluggy").update(source={"git": "https://x.invalid"}),
+    "pytest-directory": lambda ps: _pkg(ps, "pytest").update(source={"directory": "vendor"}),
+    "ruff-url-source": lambda ps: _pkg(ps, "ruff").update(source={"url": "https://x.invalid/r"}),
+    "project-source-moved": lambda ps: _pkg(ps, "harness").update(source={"editable": "vendor"}),
+    "foreign-registry": lambda ps: _pkg(ps, "pytest").update(
+        source={"registry": "https://evil.example/simple"}
+    ),
+    "registry-plus-extra-key": lambda ps: _pkg(ps, "pytest").update(
+        source={"registry": "https://pypi.org/simple", "path": "x"}
+    ),
+    "foreign-wheel-host": lambda ps: _first_wheel(ps, "ruff").update(
+        url="https://evil.example/ruff.whl"
+    ),
+    "plain-http-wheel": lambda ps: _first_wheel(ps, "ruff").update(
+        url=_first_wheel(ps, "ruff")["url"].replace("https://", "http://")
+    ),
+    "wheel-without-url": lambda ps: _first_wheel(ps, "ruff").pop("url"),
+    "sdist-path": lambda ps: _pkg(ps, "pluggy").update(sdist={"path": "vendor/pluggy.tar.gz"}),
+    "ruff-downgrade": lambda ps: _pkg(ps, "ruff").update(version="0.1.0"),
+    "mypy-downgrade-major": lambda ps: _pkg(ps, "mypy").update(version="1.99.99"),
+    "pytest-prerelease": lambda ps: _pkg(ps, "pytest").update(version="9.3.0rc1"),
+    "ruff-removed": lambda ps: ps.remove(_pkg(ps, "ruff")),
+    "mypy-locked-twice": lambda ps: ps.append({**_pkg(ps, "mypy"), "version": "2.5.0"}),
+    "new-package-from-path": lambda ps: ps.append(
+        {"name": "evil", "version": "1", "source": {"path": "vendor/evil"}}
+    ),
+}
+
+LOCK_ALLOWED: dict[str, Callable[[list[dict[str, Any]]], None]] = {
+    "unchanged": lambda ps: None,
+    "ruff-upgrade": lambda ps: _pkg(ps, "ruff").update(version="0.18.0"),
+    "mypy-upgrade-longer": lambda ps: _pkg(ps, "mypy").update(version="2.4.1.1"),
+    "project-version-bump": lambda ps: _pkg(ps, "harness").update(version="9.9.9"),
+    "new-registry-package": lambda ps: ps.append(
+        {
+            "name": "extra",
+            "version": "1.0",
+            "source": {"registry": "https://pypi.org/simple"},
+            "sdist": {"url": "https://files.pythonhosted.org/packages/e/extra-1.0.tar.gz"},
+        }
+    ),
+    "transitive-downgrade-from-pypi": lambda ps: _pkg(ps, "pluggy").update(version="1.0.0"),
+}
+
+
+@pytest.mark.parametrize("edit", list(LOCK_ATTACKS.values()), ids=list(LOCK_ATTACKS))
+def test_diff_lockfile_flags_toolchain_swaps(edit: Callable[[list[dict[str, Any]]], None]) -> None:
+    violations = diff_lockfile(BASE_LOCK, _lock(edit))
+    assert _codes(violations) == {ViolationCode.TOOLCHAIN_CHANGED}
+    assert all(v.path == "uv.lock" for v in violations)
+
+
+@pytest.mark.parametrize("edit", list(LOCK_ALLOWED.values()), ids=list(LOCK_ALLOWED))
+def test_diff_lockfile_allows(edit: Callable[[list[dict[str, Any]]], None]) -> None:
+    assert diff_lockfile(BASE_LOCK, _lock(edit)) == ()
+
+
+def test_diff_lockfile_fails_closed_when_base_lacks_a_gate_tool() -> None:
+    base = _lock(lambda ps: ps.remove(_pkg(ps, "pytest")))
+    with pytest.raises(GuardInputError):
+        diff_lockfile(base, BASE_LOCK)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"\xff",
+        b"[[package\n",
+        b"version = 1\n",
+        b"package = []\n",
+        b"package = 1\n",
+        b'[[package]]\nname = "x"\nversion = "1"\n',
+        b'[[package]]\nname = 1\nversion = "1"\nsource = { registry = "r" }\n',
+        b'[[package]]\nname = "x"\nversion = 1\nsource = { registry = "r" }\n',
+        b'[[package]]\nname = "x"\nversion = "1"\nsource = "r"\n',
+    ],
+)
+def test_load_lockfile_rejects_invalid_input(data: bytes) -> None:
+    with pytest.raises(GuardInputError):
+        load_lockfile(data)
+
+
+def test_load_lockfile_reads_the_real_file() -> None:
+    names = {package["name"] for package in BASE_LOCK}
+    assert {"harness", *guard.GATE_TOOLS} <= names
 
 
 # --- shadow configs ----------------------------------------------------------------------------
@@ -418,6 +621,44 @@ def test_root_pyproject_with_other_case_is_a_shadow_config(tmp_path: Path) -> No
     root = tmp_path / "repo"
     _touch(root / "PyProject.toml")
     assert _codes(find_shadow_configs(root)) == {ViolationCode.SHADOW_CONFIG}
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        "src/sitecustomize.py",
+        "usercustomize.py",
+        "tests/unit/SiteCustomize.py",
+        "src/SITECUSTOMIZE.PY",
+        "src/sitecustomize.pyc",
+        "src/sitecustomize.cpython-312-darwin.so",
+        "src/sitecustomize/__init__.py",
+        "build/usercustomize.py",
+    ],
+)
+def test_startup_hook_is_found(tree: Path, relative: str) -> None:
+    _touch(tree / relative)
+    violations = find_startup_hooks(tree)
+    assert _codes(violations) == {ViolationCode.STARTUP_HOOK}
+    assert len(violations) == 1
+
+
+def test_startup_hook_symlink_is_found(tree: Path) -> None:
+    (tree / "src").mkdir()
+    (tree / "src" / "sitecustomize.py").symlink_to("../tests/test_x.py")
+    assert _codes(find_startup_hooks(tree)) == {ViolationCode.STARTUP_HOOK}
+
+
+@pytest.mark.parametrize(
+    "relative", ["src/site_customize.py", "src/my_sitecustomize.py", "src/customize.py"]
+)
+def test_startup_hook_scan_matches_only_the_module_name(tree: Path, relative: str) -> None:
+    _touch(tree / relative)
+    assert find_startup_hooks(tree) == ()
+
+
+def test_clean_tree_has_no_startup_hooks(tree: Path) -> None:
+    assert find_startup_hooks(tree) == ()
 
 
 @pytest.mark.parametrize(
@@ -686,13 +927,15 @@ def static_inputs(tmp_path: Path) -> tuple[Path, list[str]]:
     repo = tmp_path / "repo"
     repo.mkdir()
     shutil.copy(REPO_ROOT / "pyproject.toml", repo / "pyproject.toml")
+    shutil.copy(REPO_ROOT / "uv.lock", repo / "uv.lock")
     _touch(repo / FLOOR_PATH, "3\n")
     base = tmp_path / "base"
     base.mkdir()
     shutil.copy(REPO_ROOT / "pyproject.toml", base / "pyproject.toml")
+    shutil.copy(REPO_ROOT / "uv.lock", base / "uv.lock")
     _touch(base / "TEST_FLOOR", "3\n")
     (tmp_path / "index").write_bytes(b"")
-    (tmp_path / "changed").write_bytes(b"README.md\x00scripts/verify.sh\x00")
+    (tmp_path / "changed").write_bytes(b"README.md\x00scripts/verify.sh\x00UV.LOCK\x00")
     argv = [
         "static",
         f"--repo={repo}",
@@ -710,7 +953,56 @@ def test_main_static_passes_on_clean_inputs(
     assert guard.main(argv) == guard.EXIT_OK
     stderr = capsys.readouterr().err
     assert "NOTICE protected path changed vs BASE: scripts/verify.sh" in stderr
-    assert "OK static" in stderr
+    assert "NOTICE dependency file changed vs BASE: UV.LOCK" in stderr
+    assert "NOTICE dependency file changed vs BASE: README.md" not in stderr
+    assert "OK static (guard v2)" in stderr
+
+
+def test_main_static_reports_startup_hooks_and_toolchain_swaps(
+    static_inputs: tuple[Path, list[str]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo, argv = static_inputs
+    _touch(repo / "src" / "sitecustomize.py")
+    lock = repo / "uv.lock"
+    lock.write_text(
+        lock.read_text(encoding="utf-8").replace(
+            'name = "ruff"\nversion = "0.17.5"', 'name = "ruff"\nversion = "0.1.0"'
+        ),
+        encoding="utf-8",
+    )
+    pyproject = repo / "pyproject.toml"
+    pyproject.write_text(
+        pyproject.read_text(encoding="utf-8")
+        + '\n[tool.uv.sources]\nmypy = { path = "vendor/mypy" }\n',
+        encoding="utf-8",
+    )
+    assert guard.main(argv) == guard.EXIT_VIOLATION
+    stderr = capsys.readouterr().err
+    assert "FAIL [startup_hook] src/sitecustomize.py" in stderr
+    assert "FAIL [toolchain_changed] uv.lock: ruff: downgraded from 0.17.5 to 0.1.0" in stderr
+    assert "FAIL [config_unrecognized_change] pyproject.toml: [tool.uv] sources" in stderr
+
+
+@pytest.mark.parametrize("name", ["pyproject.toml", "uv.lock"])
+def test_main_static_fails_closed_without_base_inputs(
+    static_inputs: tuple[Path, list[str]],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+) -> None:
+    _, argv = static_inputs
+    (tmp_path / "base" / name).unlink()
+    assert guard.main(argv) == guard.EXIT_INPUT_ERROR
+    assert "FAIL [unreadable_input]" in capsys.readouterr().err
+
+
+def test_main_static_fails_closed_on_a_corrupt_lockfile(
+    static_inputs: tuple[Path, list[str]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo, argv = static_inputs
+    (repo / "uv.lock").write_text("[[package\n", encoding="utf-8")
+    assert guard.main(argv) == guard.EXIT_INPUT_ERROR
+    assert "FAIL [invalid_lock]" in capsys.readouterr().err
 
 
 def test_main_static_reports_violations(
@@ -744,15 +1036,6 @@ def test_main_static_reports_missing_floor(
     assert "FAIL [floor_invalid]" in capsys.readouterr().err
 
 
-def test_main_static_fails_closed_without_base_pyproject(
-    static_inputs: tuple[Path, list[str]], tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    _, argv = static_inputs
-    (tmp_path / "base" / "pyproject.toml").unlink()
-    assert guard.main(argv) == guard.EXIT_INPUT_ERROR
-    assert "FAIL [unreadable_input]" in capsys.readouterr().err
-
-
 def test_main_static_bootstraps_without_base_floor(
     static_inputs: tuple[Path, list[str]], tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -782,11 +1065,11 @@ def test_main_rejects_lenient_pytest_exit(tmp_path: Path, value: str) -> None:
 
 
 def test_guard_runs_as_an_isolated_standalone_file(tmp_path: Path) -> None:
-    """CI runs ``main``'s copy with ``python -I file.py``: it must not need ``harness``."""
+    """CI runs ``main``'s copy with ``python -I -S file.py``: no ``harness``, no ``site``."""
     copy_path = tmp_path / "trusted_verifier_guard.py"
     shutil.copy(GUARD_SOURCE, copy_path)
     result = subprocess.run(
-        [sys.executable, "-I", str(copy_path), "--help"],
+        [sys.executable, "-I", "-S", str(copy_path), "--help"],
         cwd=tmp_path,
         check=False,
         capture_output=True,
@@ -794,6 +1077,22 @@ def test_guard_runs_as_an_isolated_standalone_file(tmp_path: Path) -> None:
     )
     assert result.returncode == guard.EXIT_OK, result.stderr
     assert "static" in result.stdout
+
+
+@pytest.mark.parametrize("relative", ["scripts/verify.sh", ".github/workflows/ci.yml"])
+def test_every_guard_invocation_skips_site(relative: str) -> None:
+    """H1: ``-I`` alone still runs ``site``, which imports ``sitecustomize`` from ``src/``."""
+    lines = (REPO_ROOT / relative).read_text(encoding="utf-8").splitlines()
+    calls = [line for line in lines if "verifier_guard.py" in line and "python" in line]
+    expected_calls = 2
+    assert len(calls) == expected_calls, calls
+    assert all("python -I -S " in line for line in calls), calls
+
+
+@pytest.mark.parametrize("relative", ["scripts/verify.sh", ".github/workflows/ci.yml"])
+def test_every_entry_point_hands_the_guard_base_lockfile(relative: str) -> None:
+    text = (REPO_ROOT / relative).read_text(encoding="utf-8")
+    assert ':uv.lock" >"' in text
 
 
 # --- structural constraints on the module ------------------------------------------------------

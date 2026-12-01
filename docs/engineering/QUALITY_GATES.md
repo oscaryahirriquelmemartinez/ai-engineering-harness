@@ -10,13 +10,13 @@ the script exits 0.
 | 0 | Lockfile | `UV_LOCKED=1` | `uv.lock` is out of date with `pyproject.toml` |
 | 0 | Interpreter | `uv run python --version` (`UV_PYTHON_PREFERENCE=only-managed`) | Version differs from `.python-version` (`3.12.16`) |
 | 0 | Shell syntax | `bash -n` on `verify.sh`, `install-hooks.sh`, `.githooks/pre-push` | Any script has a syntax error |
-| 0 | BASE | `VERIFY_BASE_REF`, else `git merge-base HEAD origin/main`, else `main` | `BASE` is empty, unknown, not an ancestor of `HEAD`, or lacks `pyproject.toml` (exit 2) |
-| 1 | Verifier integrity (static) | `verifier_guard.py static` | `[tool.ruff]`, `[tool.mypy]` or `[tool.pytest]` weakened or changed in an unrecognised way; shadow config anywhere; unsafe symlink; `tests/TEST_FLOOR` invalid or lower than at `BASE` |
+| 0 | BASE | `VERIFY_BASE_REF`, else `git merge-base HEAD origin/main`, else `main` | `BASE` is empty, unknown, not an ancestor of `HEAD`, or lacks `pyproject.toml` or `uv.lock` (exit 2) |
+| 1 | Verifier integrity (static) | `python -I -S verifier_guard.py static` | `[tool.ruff]`, `[tool.mypy]` or `[tool.pytest]` weakened or changed in an unrecognised way; `[build-system]` or any other `[tool.*]` changed (only `exclude-newer` may move, to at least 7 days ago); `uv.lock` takes a package from a non-`BASE` registry, host or source, or downgrades `ruff`, `mypy` or `pytest`; shadow config or `sitecustomize`/`usercustomize` anywhere; unsafe symlink; `tests/TEST_FLOOR` invalid or lower than at `BASE` |
 | 2 | Lint | `uv run ruff check --config pyproject.toml .` | Any enabled ruff rule is violated |
 | 3 | Format | `uv run ruff format --check --config pyproject.toml .` | Any file is not ruff-formatted |
 | 4 | Types | `uv run mypy --config-file pyproject.toml` | Any strict-mode type error in `src` or `tests` |
 | 5 | Tests | `uv run pytest -v -c pyproject.toml --junitxml=<tmp>` | Collected by gate 6 |
-| 6 | Verifier integrity (tests) | `verifier_guard.py tests` | pytest exit code is not 0, or the JUnit report shows any failure, error, skip or xfail, or fewer passed tests than `tests/TEST_FLOOR` |
+| 6 | Verifier integrity (tests) | `python -I -S verifier_guard.py tests` | pytest exit code is not 0, or the JUnit report shows any failure, error, skip or xfail, or fewer passed tests than `tests/TEST_FLOOR` |
 
 The script uses `set -euo pipefail`, so the first failing gate stops execution (pytest's
 exit code is captured and judged by gate 6). The same script runs in CI and in
@@ -29,8 +29,10 @@ requests CI also runs the guard copy from the target branch (ADR 0003).
 `src/harness/verifier_guard.py` is stdlib-only and fails closed
 ([ADR 0003](../architecture/ADR/0003-verifier-integrity-guard.md)). Exit 1 means a
 violation and exit 2 unusable input. Every message has the form
-`verifier-guard: FAIL [<code>] <path>: <detail>`. Changed protected paths are printed as
-`NOTICE` lines for reviewers.
+`verifier-guard: FAIL [<code>] <path>: <detail>`. Changed protected paths and changed
+dependency files (`pyproject.toml`, `uv.lock`, `.python-version`) are printed as `NOTICE`
+lines for reviewers. The guard runs under `python -I -S`: without `site`, neither uv's
+editable `.pth` (which puts `src/` on `sys.path`) nor a `sitecustomize` can run inside it.
 
 ### Test floor
 
@@ -59,13 +61,15 @@ All configuration lives in `pyproject.toml`. Shadow files (`ruff.toml`, `mypy.in
   code and a justification in the commit message.
 - Tests: fix the code or the test; never skip a failing test to make the gate pass (gate 6
   rejects skips and xfails).
-- Verifier integrity: undo the weakening, delete the shadow config or unsafe symlink, or
-  restore the floor. Do not edit the guard inside the change it verifies.
+- Verifier integrity: undo the weakening, delete the shadow config, start-up hook or unsafe
+  symlink, restore the toolchain in `uv.lock`, or restore the floor. Do not edit the guard inside the change it verifies.
 
 ## Changing a gate
 
 Changes to gates or their configuration require an ADR or an update to this document in the
 same commit, and must keep `scripts/verify.sh` as the single entry point. Tightening
-`[tool.ruff]`, `[tool.mypy]` or `[tool.pytest]` passes the guard. Relaxing them takes two
-reviewed pull requests: first change the guard rules in `verifier_guard.py`, then change the
-configuration.
+`[tool.ruff]`, `[tool.mypy]` or `[tool.pytest]` passes the guard. Relaxing them, or changing
+`[build-system]` or another `[tool.*]` table, takes two reviewed pull requests: first change
+the guard rules in `verifier_guard.py`, then change the configuration. Upgrading packages
+from PyPI and moving `[tool.uv] exclude-newer` to a date at least 7 days in the past pass
+the guard.

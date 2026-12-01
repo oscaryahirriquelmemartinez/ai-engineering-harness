@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Single entry point for every quality gate, locally, in CI and in .githooks/pre-push.
 # The verifier integrity guard (P3-02, ADR 0003) compares the change against BASE and
-# fails closed. See docs/engineering/QUALITY_GATES.md.
+# fails closed. It runs under `python -I -S`: no site, so no .pth path or sitecustomize from
+# the tree reaches it. See docs/engineering/QUALITY_GATES.md.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -48,13 +49,15 @@ trap 'rm -rf -- "$tmp"' EXIT INT TERM
 mkdir "$tmp/base"
 git show "${base}:pyproject.toml" >"$tmp/base/pyproject.toml" ||
   base_unresolved "BASE ${base} has no pyproject.toml"
+git show "${base}:uv.lock" >"$tmp/base/uv.lock" ||
+  base_unresolved "BASE ${base} has no uv.lock"
 if git cat-file -e "${base}:tests/TEST_FLOOR" 2>/dev/null; then
   git show "${base}:tests/TEST_FLOOR" >"$tmp/base/TEST_FLOOR"
 fi
 git ls-files -s -z >"$tmp/index"
 git diff --name-only -z "$base" HEAD >"$tmp/changed"
 
-uv run python -I src/harness/verifier_guard.py static --repo . --base-dir "$tmp/base" \
+uv run python -I -S src/harness/verifier_guard.py static --repo . --base-dir "$tmp/base" \
   --index "$tmp/index" --changed "$tmp/changed"
 
 uv run ruff check --config pyproject.toml .
@@ -66,5 +69,5 @@ uv run pytest -v -c pyproject.toml -o junit_family=xunit2 --junitxml="$tmp/junit
 pytest_exit=$?
 set -e
 
-uv run python -I src/harness/verifier_guard.py tests --repo . --junit "$tmp/junit.xml" \
+uv run python -I -S src/harness/verifier_guard.py tests --repo . --junit "$tmp/junit.xml" \
   --pytest-exit "$pytest_exit"

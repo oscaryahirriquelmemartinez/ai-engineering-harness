@@ -66,7 +66,8 @@ and calling external services are Level 3.
 - `git reset --hard`, `rm -rf` and other destructive local operations are Level 3
   (`destructive_local_operation`): each needs explicit human approval.
 - Never commit secrets; `.env*` files are ignored.
-- Never edit gate paths or weaken `[tool.*]`: `evaluate_path_edit()` denies them (ADR 0003).
+- Never edit gate paths (`evaluate_path_edit()` denies them) or weaken `[tool.*]`,
+  `[build-system]` or `uv.lock` (`verify.sh` rejects it), per ADR 0003.
 
 ## References
 

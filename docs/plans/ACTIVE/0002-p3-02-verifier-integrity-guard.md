@@ -18,7 +18,7 @@
 |---|---|
 | `src/harness/verifier_guard.py` | Stdlib-only guard with the `static` and `tests` stages (ADR 0003, decisions 1 to 5) |
 | `src/harness/path_gate.py` | `evaluate_path_edit()` and `classify_path_edit()`; protected paths map to `TAMPER_WITH_VERIFICATION_GATES` |
-| `tests/TEST_FLOOR` | Committed floor: 748 (the verified baseline at `60fc3a6`), raised to the final count (1386) in the last commit |
+| `tests/TEST_FLOOR` | Committed floor: 748 (the verified baseline at `60fc3a6`), raised to the final count (1386), then 1492 with the review fixes |
 | `scripts/verify.sh` | Fail-closed `BASE`, trap-cleaned snapshot, guard stages, explicit configs, JUnit report |
 | `.github/workflows/ci.yml` | `fetch-depth: 0`, `VERIFY_BASE_REF` via `env`, trusted-copy step |
 | Tests | `test_verifier_guard.py` (unit), `test_path_gate.py` (policy and parity), `test_verify_sabotage.py` (real `verify.sh` against attacks (a) to (f) in mirror repositories) |
@@ -34,6 +34,7 @@
 | C3 | Path gate, exports, version 0.3.0, `SECURITY.md` rule 8 | 748 |
 | C4 | Sabotage matrix (a) to (f); `AGENTS.md` length test | 748 |
 | C5 | Docs; floor raised to the real final count | 1386 |
+| C6 | Review fixes H1 (`python -I -S`, start-up hooks) and H2 (pinned tables, `uv.lock` toolchain) | 1492 |
 
 Every commit passes `./scripts/verify.sh`.
 
@@ -56,7 +57,7 @@ Every commit passes `./scripts/verify.sh`.
    `evaluate_path_edit()` at every level, with and without approval. `bool`/`int` confusion
    is denied.
 5. `verifier_guard.py` imports only the standard library, never `re`, `subprocess` or
-   `harness`, and runs as a standalone file under `python -I`.
+   `harness`, and runs as a standalone file under `python -I -S`.
 6. `AGENTS.md` stays at 80 lines or fewer.
 7. The trusted-copy CI step logs the bootstrap notice on this PR. The PR is merged only by
    a human.
