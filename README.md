@@ -1,7 +1,9 @@
 # Engineering Harness
 
-Phase 1 of the AI Engineering Operating System: a deterministic Python environment,
-automated quality gates and source-of-truth documentation that every later phase builds on.
+Foundation of the AI Engineering Operating System: a deterministic Python environment,
+automated quality gates, source-of-truth documentation and a fail-closed autonomy policy
+that every later phase builds on. See the roadmap in
+[docs/product/PRD.md](docs/product/PRD.md#roadmap).
 
 ## Requirements
 
@@ -23,7 +25,7 @@ Changes reach `main` only through pull requests; see
 
 | Path | Purpose |
 |---|---|
-| `src/harness/` | Typed Python package (`AutonomyLevel`, `requires_human_approval`) |
+| `src/harness/` | Typed Python package: autonomy levels, `Action` catalog and fail-closed `evaluate()` policy |
 | `tests/unit/` | Fast, isolated unit tests |
 | `scripts/verify.sh` | Single entry point for all quality gates (local and CI) |
 | `scripts/install-hooks.sh` | Points `core.hooksPath` at `.githooks/` |

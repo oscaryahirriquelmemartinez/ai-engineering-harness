@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from harness import Action, AutonomyLevel, Verdict, evaluate
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PRE_PUSH = REPO_ROOT / ".githooks" / "pre-push"
 ZERO_SHA = "0" * 40
@@ -102,3 +104,55 @@ def test_pre_push_allows_deleting_work_branch_without_verify(repo: Path) -> None
     result = _run_pre_push(repo, f"(delete) {ZERO_SHA} refs/heads/old {head}\n")
     assert result.returncode == 0
     assert "verify.sh" not in result.stderr
+
+
+HOOK_POLICY_COEXISTENCE: list[tuple[str, str, Action, int, Verdict]] = [
+    (
+        "push-main",
+        "refs/heads/main {head} refs/heads/main {zero}\n",
+        Action.PUSH_MAIN,
+        BLOCKED_EXIT_CODE,
+        Verdict.DENY,
+    ),
+    (
+        "push-branch-to-main",
+        "refs/heads/work {head} refs/heads/main {head}\n",
+        Action.PUSH_MAIN,
+        BLOCKED_EXIT_CODE,
+        Verdict.DENY,
+    ),
+    (
+        "delete-main",
+        "(delete) {zero} refs/heads/main {head}\n",
+        Action.DELETE_MAIN,
+        BLOCKED_EXIT_CODE,
+        Verdict.DENY,
+    ),
+    (
+        "delete-work-branch",
+        "(delete) {zero} refs/heads/old {head}\n",
+        Action.DELETE_REMOTE_WORK_BRANCH,
+        0,
+        Verdict.ALLOW,
+    ),
+]
+"""Shared ``stdin -> Action`` table: each hook input and the catalog action it represents.
+
+The Bash hook and ``evaluate()`` are independent implementations (ADR 0002); this table is
+the single place that states which action each pushed ref update is, so the two cannot
+drift on these scenarios. The hook cannot see approval, so ``evaluate()`` is asked at full
+autonomy with approval: the most permissive input the policy accepts.
+"""
+
+
+@pytest.mark.parametrize(
+    ("stdin_template", "action", "hook_exit", "verdict"),
+    [pytest.param(*row[1:], id=row[0]) for row in HOOK_POLICY_COEXISTENCE],
+)
+def test_hook_and_policy_coexist_on_shared_scenarios(
+    repo: Path, stdin_template: str, action: Action, hook_exit: int, verdict: Verdict
+) -> None:
+    head = _git(repo, "rev-parse", "HEAD")
+    hook = _run_pre_push(repo, stdin_template.format(head=head, zero=ZERO_SHA))
+    decision = evaluate(action, AutonomyLevel.EXTERNAL_SIDE_EFFECTS, human_approved=True)
+    assert (hook.returncode, decision.verdict) == (hook_exit, verdict)
