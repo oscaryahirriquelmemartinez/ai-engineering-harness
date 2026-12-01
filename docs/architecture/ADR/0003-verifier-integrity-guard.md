@@ -64,6 +64,16 @@ work was done.
      at a protected or sensitive path (`pyproject.toml`, `uv.lock`, `.python-version`,
      `.git/`), or at an ancestor of one. A tracked symlink that is no longer a symlink, or
      one that cannot be resolved, is rejected.
+   - **File-wide suppressions.** Every `.py`, `.pyi` and `.ipynb` file in the tree is
+     compared with its `BASE` copy, which `verify.sh` extracts to `tree/` in the snapshot.
+     A `# ruff:` or `# flake8:` directive in a comment (file exemption or range directive),
+     a `# mypy:` inline configuration line (mypy reads these from raw lines, even inside a
+     string) and a PEP 484 ignore comment before the first statement are counted per file;
+     any occurrence beyond the `BASE` count, including a widened directive, is
+     `file_suppression`. Matching is case-insensitive and whitespace-tolerant, comments are
+     found with `tokenize` (raw lines when the file does not tokenize), the text is decoded
+     both as UTF-8 and with the coding cookie, and notebooks are scanned per code cell after
+     JSON decoding. A new or renamed file has an empty baseline.
    - **Floor.** `tests/TEST_FLOOR` holds ASCII digits only, at least 1, with no leading
      zero. It must not drop below its value at `BASE`.
 4. **Test stage, after pytest** (`verifier_guard.py tests`). pytest writes a JUnit report
@@ -82,10 +92,23 @@ work was done.
    `src/harness/verifier_guard.py`, `src/harness/path_gate.py`, `tests/TEST_FLOOR`,
    `.githooks/` and `.github/workflows/`. `POLICY_VERSION` is unchanged: no verdict of
    `evaluate()` changes.
-7. **Trusted copy in CI.** GitHub runs the workflow of the pull request itself. A separate CI
-   step therefore runs the guard as it exists on the target branch
-   (`git show origin/main:src/harness/verifier_guard.py`, `python -I -S`) against the PR,
-   both stages. On the bootstrap PR that introduces the guard, the step logs a notice and skips.
+7. **Trusted copy in CI, on its own runner.** GitHub runs the workflow of the pull request
+   itself, and a test runs with the runner's full rights: when the guard copy and pytest
+   shared a runner, a test could overwrite the extracted guard or the floor before the
+   `tests` stage. CI therefore splits the work across runners:
+   - `Untrusted test run` checks out the PR, runs pytest and uploads only `junit.xml` and
+     pytest's exit code as the `pytest-report` artifact.
+   - `Verifier integrity (trusted)` runs on a fresh runner where no PR code executes: no
+     `uv sync`, no project environment, no pytest, uv cache disabled. It checks out the PR
+     as data, extracts the guard from the target branch
+     (`git show origin/main:src/harness/verifier_guard.py`) and the `BASE` snapshot into a
+     new `mktemp` directory, and runs both stages with
+     `uv run --no-config --no-project --python <BASE .python-version> python -I -S` from that
+     directory. The floor comes from the clean checkout, and the report is parsed as data.
+   - `Quality gates`, the required check, always runs and passes only when `verify.sh`
+     passed and, on a pull request, the trusted job passed (a skipped job would count as
+     passing for branch protection).
+   On the bootstrap PR that introduces the guard, the trusted job logs a notice and skips.
 8. **Hardening of `verify.sh`.** `PYTEST_ADDOPTS` and `PYTEST_PLUGINS` are unset. ruff, mypy
    and pytest receive the root `pyproject.toml` explicitly. The guard runs by file path
    under `python -I -S`. `-I` keeps its directory, `PYTHON*` variables and the user site
@@ -101,7 +124,10 @@ work was done.
     on `main`, no shadow configuration exists, no test was skipped and the suite did not
     shrink below the floor.
   - `tests/unit/test_verify_sabotage.py` runs the real `verify.sh` against each attack in
-    a mirror repository and requires a specific failure code, plus a green control.
+    a mirror repository and requires a specific failure code, plus a green control. It also
+    plays the two pull request jobs of the real `ci.yml` on two simulated runners: a PR
+    test that overwrites every guard and report path it can reach, swaps the in-tree guard
+    and rewrites the floor still fails the trusted job.
 - Negative:
   - Relaxing a gate on purpose takes two reviewed pull requests: first change the guard
     rules, then the configuration. The trusted CI step enforces that order.
@@ -112,8 +138,12 @@ work was done.
   - A pull request can edit `ci.yml` and remove the trusted-copy step. GitHub Free offers no
     required workflows for private repositories. Human review, rule 8 and the changed-path
     notice are the controls.
-  - A `conftest.py` hook can rewrite test outcomes; the cross-checked JUnit counts only
-    narrow this. Inline `# noqa` and `# type: ignore` are not tracked by the guard.
+  - The pytest report is written by the PR's own pytest process, so a `conftest.py` hook
+    or plugin can make it claim outcomes the tests did not have; the cross-checked JUnit
+    counts only narrow this. The trusted job stops the PR from touching the guard, the
+    interpreter, the `BASE` snapshot or the floor, not from lying about its own tests.
+  - Line-level `# noqa` and `# type: ignore` are not tracked by the guard; file-wide
+    suppressions are.
   - mypy and pytest run with `site`, so `src/` is on their `sys.path`. A module there named
     like one of their optional imports would run inside them. The guard itself is immune
     (`-S`), and `sitecustomize`/`usercustomize` are rejected.

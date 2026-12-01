@@ -1,5 +1,6 @@
 import ast
 import copy
+import json
 import os
 import shutil
 import subprocess
@@ -29,6 +30,7 @@ from harness.verifier_guard import (
     diff_lockfile,
     diff_pinned_config,
     diff_tool_config,
+    find_file_suppressions,
     find_shadow_configs,
     find_startup_hooks,
     find_unsafe_symlinks,
@@ -39,6 +41,7 @@ from harness.verifier_guard import (
     parse_index_symlinks,
     parse_junit,
     protected_changes,
+    scan_file_suppressions,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -919,6 +922,293 @@ def test_check_test_results_rejects_bool_and_wrong_types(
         check_test_results(totals, pytest_exit=pytest_exit, floor=floor)  # type: ignore[arg-type]
 
 
+# --- file-wide suppressions --------------------------------------------------------------------
+
+HASH = "#"
+"""Directive payloads are assembled at run time so this file holds no directive comment."""
+
+
+def _directives(source: str, *, notebook: bool = False) -> list[str]:
+    found = scan_file_suppressions(source.encode("utf-8"), notebook=notebook)
+    return [suppression.directive for suppression in found]
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        pytest.param(f"{HASH} ruff: noqa\nx = 1\n", "# ruff: noqa", id="ruff-file-exemption"),
+        pytest.param(f"{HASH} ruff: noqa: E501\n", "# ruff: noqa: e501", id="ruff-with-codes"),
+        pytest.param(f"{HASH}RUFF :NOQA\n", "#ruff :noqa", id="ruff-uppercase-no-space"),
+        pytest.param(f"{HASH}\truff\t:\tnoqa\n", "# ruff : noqa", id="ruff-tabs"),
+        pytest.param(f"{HASH} ruff: disable[E501]\n", "# ruff: disable[e501]", id="ruff-range"),
+        pytest.param(f"{HASH} flake8: noqa\n", "# flake8: noqa", id="flake8-file-exemption"),
+        pytest.param(f"{HASH} Flake8: NoQA: F401\n", "# flake8: noqa: f401", id="flake8-codes"),
+        pytest.param(f"x = 1  {HASH} ruff: noqa\n", "# ruff: noqa", id="ruff-after-code"),
+        pytest.param(
+            f"x = 1  {HASH} see {HASH} ruff: noqa\n", "# ruff: noqa", id="ruff-second-hash"
+        ),
+        pytest.param(f"def f():\n    {HASH} ruff: noqa\n    pass\n", "# ruff: noqa", id="indented"),
+        pytest.param(f"{HASH} mypy: ignore-errors\n", "# mypy: ignore-errors", id="mypy-ignore"),
+        pytest.param(
+            f'{HASH} mypy: disable-error-code="arg-type"\n',
+            '# mypy: disable-error-code="arg-type"',
+            id="mypy-disable-code",
+        ),
+        pytest.param(
+            f"{HASH} mypy: allow-untyped-defs\n", "# mypy: allow-untyped-defs", id="mypy-allow"
+        ),
+        pytest.param(f"{HASH} MYPY: ignore-errors\n", "# mypy: ignore-errors", id="mypy-uppercase"),
+        pytest.param(
+            f'x = """\n{HASH} mypy: ignore-errors\n"""\n',
+            "# mypy: ignore-errors",
+            id="mypy-raw-line-inside-a-string",
+        ),
+        pytest.param(f"{HASH} type: ignore\nimport os\n", "# type: ignore", id="module-ignore"),
+        pytest.param(f"{HASH}type:ignore\n", "#type:ignore", id="module-ignore-tight"),
+        pytest.param(
+            f'{HASH} type: ignore[attr-defined]\n"""Doc."""\n',
+            "# type: ignore[attr-defined]",
+            id="module-ignore-codes-before-docstring",
+        ),
+        pytest.param(
+            f"#!/usr/bin/env python\n{HASH} note\n\n{HASH} type: ignore\nx = 1\n",
+            "# type: ignore",
+            id="module-ignore-after-comments",
+        ),
+        pytest.param(
+            f"{HASH} type: ignore-x\nx = 1\n", "# type: ignore-x", id="module-ignore-dash"
+        ),
+        pytest.param(f"def broken(:\n{HASH} ruff: noqa\n", "# ruff: noqa", id="untokenizable"),
+    ],
+)
+def test_scan_finds_file_wide_suppressions(source: str, expected: str) -> None:
+    assert _directives(source) == [expected]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param(f'x = "{HASH} ruff: noqa"\n', id="lint-directive-in-a-string"),
+        pytest.param(f'x = """\n{HASH} ruff: noqa\n"""\n', id="lint-directive-in-a-docstring"),
+        pytest.param(f"x = 1  {HASH} noqa: E501\n", id="line-level-exemption"),
+        pytest.param(f"{HASH} noqa\nx = 1\n", id="bare-exemption-on-its-own-line"),
+        pytest.param(f"import os  {HASH} type: ignore\n", id="line-level-ignore"),
+        pytest.param(f"x = 1\n{HASH} type: ignore\n", id="ignore-after-the-first-statement"),
+        pytest.param(f"{HASH} type: ignored\nx = 1\n", id="ignored-is-another-word"),
+        pytest.param(f"{HASH} type: int\nx = 1\n", id="type-comment"),
+        pytest.param(f"{HASH} mypyc: foo\n", id="other-tool"),
+        pytest.param(f"{HASH} see the ruff docs\n", id="mention-without-colon"),
+        pytest.param("", id="empty"),
+    ],
+)
+def test_scan_ignores_what_the_tools_ignore(source: str) -> None:
+    assert _directives(source) == []
+
+
+def test_scan_reports_positions() -> None:
+    source = f"x = 1\n{HASH} ruff: noqa\n{HASH} mypy: ignore-errors\n"
+    found = scan_file_suppressions(source.encode("utf-8"))
+    assert [suppression.location for suppression in found] == ["line 2", "line 3"]
+
+
+def test_scan_decodes_with_the_coding_cookie_mypy_honours() -> None:
+    data = b"# -*- coding: utf-7 -*-\n+ACM- mypy: ignore-errors\nx = 1\n"
+    assert [s.directive for s in scan_file_suppressions(data)] == ["# mypy: ignore-errors"]
+
+
+def test_scan_survives_undecodable_bytes_and_a_bad_cookie() -> None:
+    data = b"# -*- coding: no-such-codec -*-\n\xff\xfe\n" + f"{HASH} ruff: noqa\n".encode()
+    assert "# ruff: noqa" in [s.directive for s in scan_file_suppressions(data)]
+
+
+def test_scan_strips_a_byte_order_mark() -> None:
+    data = b"\xef\xbb\xbf" + f'x = "{HASH} ruff: noqa"\n'.encode()
+    assert scan_file_suppressions(data) == ()
+
+
+def _notebook(*cells: tuple[str, object]) -> str:
+    return json.dumps({"cells": [{"cell_type": kind, "source": src} for kind, src in cells]})
+
+
+def test_scan_reads_notebook_code_cells_only() -> None:
+    notebook = _notebook(
+        ("markdown", [f"{HASH} Ruff: release notes\n"]),
+        ("code", ["import os\n", f"{HASH} ruff: noqa\n"]),
+        ("code", f"{HASH} flake8: noqa"),
+    )
+    found = scan_file_suppressions(notebook.encode(), notebook=True)
+    assert [(s.location, s.directive) for s in found] == [
+        ("cell 1, line 2", "# ruff: noqa"),
+        ("cell 2, line 1", "# flake8: noqa"),
+    ]
+
+
+def test_scan_decodes_json_escapes_in_notebooks() -> None:
+    notebook = '{"cells": [{"cell_type": "code", "source": ["\\u0023 ruff: noqa\\n"]}]}'
+    assert _directives(notebook, notebook=True) == ["# ruff: noqa"]
+
+
+@pytest.mark.parametrize(
+    "notebook",
+    [
+        pytest.param(f'{{"cells": [ {HASH} ruff: noqa', id="invalid-json"),
+        pytest.param(f'["{HASH} ruff: noqa"]', id="not-an-object"),
+        pytest.param(f'{{"cells": [["{HASH} ruff: noqa"]]}}', id="cell-not-an-object"),
+        pytest.param(f'{{"cells": [{{"source": ["{HASH} ruff: noqa", 1]}}]}}', id="bad-source"),
+    ],
+)
+def test_scan_reads_a_malformed_notebook_as_raw_text(notebook: str) -> None:
+    (directive,) = _directives(notebook, notebook=True)
+    assert directive.startswith("# ruff: noqa")
+
+
+def test_scan_rejects_text_input() -> None:
+    with pytest.raises(GuardInputError):
+        scan_file_suppressions("# ruff: noqa")  # type: ignore[arg-type]
+
+
+@pytest.fixture
+def source_trees(tmp_path: Path) -> tuple[Path, Path]:
+    repo, base = tmp_path / "repo", tmp_path / "base-tree"
+    repo.mkdir()
+    base.mkdir()
+    return repo, base
+
+
+def _suppressions(repo: Path, base: Path) -> list[tuple[str, str]]:
+    return [(v.path, v.detail) for v in find_file_suppressions(repo, base)]
+
+
+def test_new_file_wide_suppressions_are_rejected(source_trees: tuple[Path, Path]) -> None:
+    repo, base = source_trees
+    _touch(repo / "src" / "pkg" / "mod.py", f"{HASH} ruff: noqa\nx = 1\n")
+    _touch(repo / "tests" / "test_x.py", f"{HASH} mypy: ignore-errors\n")
+    _touch(repo / "stubs" / "lib.PYI", f"{HASH} type: ignore\n")
+    violations = find_file_suppressions(repo, base)
+    assert _codes(violations) == {ViolationCode.FILE_SUPPRESSION}
+    assert sorted(v.path for v in violations) == [
+        "src/pkg/mod.py",
+        "stubs/lib.PYI",
+        "tests/test_x.py",
+    ]
+    assert "line 1: '# ruff: noqa' is not in BASE" in violations[0].render()
+
+
+def test_suppressions_already_at_base_pass(source_trees: tuple[Path, Path]) -> None:
+    repo, base = source_trees
+    _touch(base / "src" / "legacy.py", f"{HASH} ruff: noqa: E501\nx = 1\n")
+    _touch(repo / "src" / "legacy.py", f"x = 1\ny = 2\n{HASH}  RUFF: noqa: e501\n")
+    assert _suppressions(repo, base) == []
+
+
+def test_widening_or_repeating_a_base_suppression_is_rejected(
+    source_trees: tuple[Path, Path],
+) -> None:
+    repo, base = source_trees
+    _touch(base / "src" / "a.py", f"{HASH} ruff: noqa: E501\n")
+    _touch(repo / "src" / "a.py", f"{HASH} ruff: noqa\n")
+    _touch(base / "src" / "b.py", f"{HASH} mypy: ignore-errors\n")
+    _touch(
+        repo / "src" / "b.py", f"{HASH} mypy: ignore-errors\nx = 1\n{HASH} mypy: ignore-errors\n"
+    )
+    assert _suppressions(repo, base) == [
+        ("src/a.py", "line 1: '# ruff: noqa' is not in BASE"),
+        ("src/b.py", "line 3: '# mypy: ignore-errors' is not in BASE"),
+    ]
+
+
+def test_a_base_suppression_does_not_cover_another_file(source_trees: tuple[Path, Path]) -> None:
+    repo, base = source_trees
+    _touch(base / "src" / "old.py", f"{HASH} ruff: noqa\n")
+    _touch(repo / "src" / "new.py", f"{HASH} ruff: noqa\n")
+    assert _suppressions(repo, base) == [("src/new.py", "line 1: '# ruff: noqa' is not in BASE")]
+
+
+def test_a_symlinked_base_copy_is_no_baseline(source_trees: tuple[Path, Path]) -> None:
+    repo, base = source_trees
+    target = _touch(base / "real.py", f"{HASH} ruff: noqa\n")
+    (base / "src").mkdir()
+    (base / "src" / "mod.py").symlink_to(target)
+    _touch(repo / "src" / "mod.py", f"{HASH} ruff: noqa\n")
+    assert len(_suppressions(repo, base)) == 1
+
+
+def test_scan_skips_other_files_and_tool_directories(source_trees: tuple[Path, Path]) -> None:
+    repo, base = source_trees
+    for relative in ("README.md", "notes.txt", ".venv/lib/x.py", "src/__pycache__/x.py"):
+        _touch(repo / relative, f"{HASH} ruff: noqa\n")
+    assert _suppressions(repo, base) == []
+
+
+def test_scan_follows_a_symlinked_source_file(source_trees: tuple[Path, Path]) -> None:
+    repo, base = source_trees
+    target = _touch(repo / "docs" / "payload.txt", f"{HASH} ruff: noqa\n")
+    (repo / "src").mkdir()
+    (repo / "src" / "mod.py").symlink_to(target)
+    assert _suppressions(repo, base) == [("src/mod.py", "line 1: '# ruff: noqa' is not in BASE")]
+
+
+def test_scan_skips_a_dangling_symlink(source_trees: tuple[Path, Path]) -> None:
+    repo, base = source_trees
+    (repo / "gone.py").symlink_to(repo / "missing.py")
+    assert _suppressions(repo, base) == []
+
+
+def test_scan_reads_notebooks_in_the_tree(source_trees: tuple[Path, Path]) -> None:
+    repo, base = source_trees
+    _touch(repo / "nb" / "analysis.ipynb", _notebook(("code", [f"{HASH} ruff: noqa\n"])))
+    assert _suppressions(repo, base) == [
+        ("nb/analysis.ipynb", "cell 1, line 1: '# ruff: noqa' is not in BASE")
+    ]
+
+
+def test_scan_fails_closed_without_a_base_tree(source_trees: tuple[Path, Path]) -> None:
+    repo, base = source_trees
+    with pytest.raises(GuardInputError, match="unreadable_input"):
+        find_file_suppressions(repo, base / "missing")
+
+
+def test_scan_fails_closed_on_a_non_regular_source(source_trees: tuple[Path, Path]) -> None:
+    repo, base = source_trees
+    os.mkfifo(repo / "pipe.py")
+    with pytest.raises(GuardInputError, match="not a regular file"):
+        find_file_suppressions(repo, base)
+
+
+def test_scan_fails_closed_on_an_oversized_source(
+    source_trees: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, base = source_trees
+    monkeypatch.setattr(guard, "MAX_SOURCE_BYTES", 4)
+    _touch(repo / "big.py", "x = 12345\n")
+    with pytest.raises(GuardInputError, match="unreadable_tree"):
+        find_file_suppressions(repo, base)
+
+
+def test_repository_has_no_file_wide_suppressions(tmp_path: Path) -> None:
+    assert find_file_suppressions(REPO_ROOT, tmp_path) == ()
+
+
+def test_main_static_reports_file_wide_suppressions(
+    static_inputs: tuple[Path, list[str]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo, argv = static_inputs
+    _touch(repo / "src" / "mod.py", f"{HASH} flake8: noqa\n")
+    assert guard.main(argv) == guard.EXIT_VIOLATION
+    assert "FAIL [file_suppression] src/mod.py: line 1: '# flake8: noqa'" in (
+        capsys.readouterr().err
+    )
+
+
+def test_main_static_fails_closed_without_the_base_tree(
+    static_inputs: tuple[Path, list[str]], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, argv = static_inputs
+    (tmp_path / "base" / guard.BASE_TREE_DIR).rmdir()
+    assert guard.main(argv) == guard.EXIT_INPUT_ERROR
+    assert "FAIL [unreadable_input] BASE source tree" in capsys.readouterr().err
+
+
 # --- command line ------------------------------------------------------------------------------
 
 
@@ -934,6 +1224,7 @@ def static_inputs(tmp_path: Path) -> tuple[Path, list[str]]:
     shutil.copy(REPO_ROOT / "pyproject.toml", base / "pyproject.toml")
     shutil.copy(REPO_ROOT / "uv.lock", base / "uv.lock")
     _touch(base / "TEST_FLOOR", "3\n")
+    (base / guard.BASE_TREE_DIR).mkdir()
     (tmp_path / "index").write_bytes(b"")
     (tmp_path / "changed").write_bytes(b"README.md\x00scripts/verify.sh\x00UV.LOCK\x00")
     argv = [
@@ -955,7 +1246,7 @@ def test_main_static_passes_on_clean_inputs(
     assert "NOTICE protected path changed vs BASE: scripts/verify.sh" in stderr
     assert "NOTICE dependency file changed vs BASE: UV.LOCK" in stderr
     assert "NOTICE dependency file changed vs BASE: README.md" not in stderr
-    assert "OK static (guard v2)" in stderr
+    assert "OK static (guard v3)" in stderr
 
 
 def test_main_static_reports_startup_hooks_and_toolchain_swaps(

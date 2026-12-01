@@ -18,9 +18,9 @@
 |---|---|
 | `src/harness/verifier_guard.py` | Stdlib-only guard with the `static` and `tests` stages (ADR 0003, decisions 1 to 5) |
 | `src/harness/path_gate.py` | `evaluate_path_edit()` and `classify_path_edit()`; protected paths map to `TAMPER_WITH_VERIFICATION_GATES` |
-| `tests/TEST_FLOOR` | Committed floor: 748 (the verified baseline at `60fc3a6`), raised to the final count (1386), then 1492 with the review fixes |
+| `tests/TEST_FLOOR` | Committed floor: 748 (the verified baseline at `60fc3a6`), raised to the final count (1386), then 1492 with the review fixes and 1590 with the red-team fixes |
 | `scripts/verify.sh` | Fail-closed `BASE`, trap-cleaned snapshot, guard stages, explicit configs, JUnit report |
-| `.github/workflows/ci.yml` | `fetch-depth: 0`, `VERIFY_BASE_REF` via `env`, trusted-copy step |
+| `.github/workflows/ci.yml` | `fetch-depth: 0`, `VERIFY_BASE_REF` via `env`; untrusted test job, trusted guard job on its own runner, `Quality gates` aggregate |
 | Tests | `test_verifier_guard.py` (unit), `test_path_gate.py` (policy and parity), `test_verify_sabotage.py` (real `verify.sh` against attacks (a) to (f) in mirror repositories) |
 | Docs | ADR 0003, this plan, `QUALITY_GATES.md`, `SECURITY.md`, `SYSTEM_ARCHITECTURE.md`, `PRD.md` (FR-8, FR-9), `README.md`, `AGENTS.md`, PR template |
 | Version | `0.3.0`; `uv.lock` changes only the root package |
@@ -35,6 +35,7 @@
 | C4 | Sabotage matrix (a) to (f); `AGENTS.md` length test | 748 |
 | C5 | Docs; floor raised to the real final count | 1386 |
 | C6 | Review fixes H1 (`python -I -S`, start-up hooks) and H2 (pinned tables, `uv.lock` toolchain) | 1492 |
+| C7 | Red-team fixes: trusted guard on its own CI runner; file-wide suppressions | 1590 |
 
 Every commit passes `./scripts/verify.sh`.
 
@@ -43,8 +44,8 @@ Every commit passes `./scripts/verify.sh`.
 - No change to `.githooks/pre-push`, `scripts/install-hooks.sh` or `harness.policy`.
 - No new dependency, no AI SDK.
 - No runtime consumer of `evaluate_path_edit()` yet; P3-03 and P3-05 will call it.
-- No detection of `conftest.py` outcome rewriting or inline suppressions (residual risks in
-  ADR 0003).
+- No detection of `conftest.py` outcome rewriting or line-level suppressions (residual risks
+  in ADR 0003).
 
 ## Exit criteria
 
@@ -59,5 +60,5 @@ Every commit passes `./scripts/verify.sh`.
 5. `verifier_guard.py` imports only the standard library, never `re`, `subprocess` or
    `harness`, and runs as a standalone file under `python -I -S`.
 6. `AGENTS.md` stays at 80 lines or fewer.
-7. The trusted-copy CI step logs the bootstrap notice on this PR. The PR is merged only by
+7. The trusted CI job logs the bootstrap notice on this PR. The PR is merged only by
    a human.

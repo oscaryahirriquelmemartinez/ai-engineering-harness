@@ -8,8 +8,10 @@ calls this module twice:
   ``[build-system]`` are unchanged (``exclude-newer`` may only move to a date outside the
   cooldown); ``uv.lock`` takes every package from a ``BASE`` registry and host and does not
   downgrade the gate tools; no shadow configuration file or interpreter start-up hook exists
-  anywhere in the tree; no symlink escapes the repository or points at a protected path; and
-  the committed test floor did not decrease.
+  anywhere in the tree; no symlink escapes the repository or points at a protected path; no
+  Python source gained a file-wide suppression (``# ruff:``, ``# flake8:`` or ``# mypy:``
+  directive, or a PEP 484 ignore comment before the first statement) that its ``BASE``
+  version lacks; and the committed test floor did not decrease.
 - ``tests`` after pytest: the JUnit report shows zero failures, errors and skips, pytest
   exited 0, and the number of passed tests reaches the floor.
 
@@ -21,12 +23,17 @@ malformed input fails closed. See ``docs/architecture/ADR/0003-verifier-integrit
 """
 
 import argparse
+import io
+import json
 import os
 import posixpath
+import stat
 import sys
+import tokenize
 import tomllib
 import unicodedata
 import xml.etree.ElementTree as ET
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -37,20 +44,25 @@ from urllib.parse import urlsplit
 
 __all__ = [
     "ADDOPTS_TIGHTEN_OK",
+    "BASE_TREE_DIR",
     "DEPENDENCY_FILES",
     "EXCLUDE_NEWER_COOLDOWN",
     "FLOOR_PATH",
     "GATE_TOOLS",
     "GUARDED_TABLES",
     "GUARD_VERSION",
+    "LINT_DIRECTIVE_TOOLS",
     "LOCK_PATH",
     "MAX_JUNIT_BYTES",
+    "MAX_SOURCE_BYTES",
     "MONOTONE_LIST_KEYS",
+    "MYPY_DIRECTIVE_TOOL",
     "PINNED_TABLES",
     "PROTECTED_DIRS",
     "PROTECTED_FILES",
     "SHADOW_CONFIG_NAMES",
     "SILENCER_KEYS",
+    "SOURCE_SUFFIXES",
     "STARTUP_HOOK_MODULES",
     "SYMLINK_SENSITIVE_DIRS",
     "SYMLINK_SENSITIVE_FILES",
@@ -58,6 +70,7 @@ __all__ = [
     "GuardError",
     "GuardInputError",
     "JUnitTotals",
+    "Suppression",
     "Violation",
     "ViolationCode",
     "canonical_name",
@@ -67,6 +80,7 @@ __all__ = [
     "diff_lockfile",
     "diff_pinned_config",
     "diff_tool_config",
+    "find_file_suppressions",
     "find_shadow_configs",
     "find_startup_hooks",
     "find_unsafe_symlinks",
@@ -80,9 +94,10 @@ __all__ = [
     "protected_changes",
     "run_static",
     "run_tests",
+    "scan_file_suppressions",
 ]
 
-GUARD_VERSION: Final[str] = "2"
+GUARD_VERSION: Final[str] = "3"
 """Version of the guard rules; bump it whenever a verdict for some input changes."""
 
 FLOOR_PATH: Final[str] = "tests/TEST_FLOOR"
@@ -285,6 +300,36 @@ TIGHTEN_BOOLS: Final[frozenset[str]] = frozenset(
 ADDABLE_KEYS: Final[frozenset[str]] = frozenset({"extend-select"})
 """Non-boolean keys that may be added where ``BASE`` lacks them."""
 
+SOURCE_SUFFIXES: Final[frozenset[str]] = frozenset({".py", ".pyi", ".ipynb"})
+"""Suffixes, in canonical form, of the files ruff and mypy read by default."""
+
+LINT_DIRECTIVE_TOOLS: Final[frozenset[str]] = frozenset({"ruff", "flake8"})
+"""Comment prefixes ruff obeys as file-wide or range directives; any such comment counts."""
+
+MYPY_DIRECTIVE_TOOL: Final[str] = "mypy"
+"""Prefix of mypy's inline configuration comments, which apply to the whole file."""
+
+MAX_SOURCE_BYTES: Final[int] = 16 * 1024 * 1024
+"""Largest source file the suppression scan will read."""
+
+BASE_TREE_DIR: Final[str] = "tree"
+"""Directory below ``--base-dir`` holding the ``BASE`` copy of every source file."""
+
+_TYPE_WORD: Final[str] = "type"
+_IGNORE_WORD: Final[str] = "ignore"
+_PREAMBLE_TOKENS: Final[frozenset[int]] = frozenset(
+    {
+        tokenize.ENCODING,
+        tokenize.COMMENT,
+        tokenize.NL,
+        tokenize.NEWLINE,
+        tokenize.INDENT,
+        tokenize.DEDENT,
+        tokenize.ENDMARKER,
+    }
+)
+_UTF8_ENCODINGS: Final[frozenset[str]] = frozenset({"utf-8", "utf-8-sig"})
+
 
 class ViolationCode(StrEnum):
     """Machine-readable reason a guard check failed."""
@@ -295,6 +340,7 @@ class ViolationCode(StrEnum):
     STARTUP_HOOK = "startup_hook"
     TOOLCHAIN_CHANGED = "toolchain_changed"
     UNSAFE_SYMLINK = "unsafe_symlink"
+    FILE_SUPPRESSION = "file_suppression"
     FLOOR_INVALID = "floor_invalid"
     FLOOR_DECREASED = "floor_decreased"
     TESTS_EXIT_CODE = "tests_exit_code"
@@ -949,6 +995,264 @@ def find_unsafe_symlinks(root: Path, tracked_symlinks: Iterable[str]) -> tuple[V
     return tuple(violations)
 
 
+# --- file-wide suppressions --------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True, order=True, kw_only=True)
+class Suppression:
+    """One file-wide suppression: its position and its normalized directive text."""
+
+    cell: int
+    line: int
+    directive: str
+
+    @property
+    def location(self) -> str:
+        """``line N``, or ``cell C, line N`` inside a notebook (``cell`` is 0 elsewhere)."""
+        prefix = f"cell {self.cell}, " if self.cell else ""
+        return f"{prefix}line {self.line}"
+
+
+def _skip_space(text: str, index: int) -> int:
+    while index < len(text) and text[index].isspace():
+        index += 1
+    return index
+
+
+def _word(text: str, index: int) -> tuple[str, int]:
+    end = index
+    while end < len(text) and (text[end].isalnum() or text[end] == "_"):
+        end += 1
+    return text[index:end].casefold(), end
+
+
+def _directive_tool(text: str, hash_index: int) -> tuple[str, str] | None:
+    """Return ``(tool, rest)`` when ``text`` reads ``# <tool> : <rest>`` from ``hash_index``.
+
+    Whitespace is optional around the tool name and the tool name is casefolded, a superset
+    of the spellings ruff, flake8 and mypy accept.
+    """
+    tool, end = _word(text, _skip_space(text, hash_index + 1))
+    colon = _skip_space(text, end)
+    if not tool or colon >= len(text) or text[colon] != ":":
+        return None
+    return tool, text[colon + 1 :]
+
+
+def _normalized(text: str) -> str:
+    return " ".join(text.casefold().split())
+
+
+def _is_ignore_comment(rest: str) -> bool:
+    return _word(rest, _skip_space(rest, 0))[0] == _IGNORE_WORD
+
+
+def _comment_directive(comment: str, *, preamble: bool) -> str | None:
+    """Return the file-wide directive in one comment, normalized, or ``None``.
+
+    Every ``#`` in the comment is a candidate, so a directive after other comment text still
+    counts. A PEP 484 ignore comment counts only in the preamble, before the first statement,
+    where mypy applies it to the whole file.
+    """
+    index = comment.find("#")
+    while index != -1:
+        found = _directive_tool(comment, index)
+        if found is not None:
+            tool, rest = found
+            if tool in LINT_DIRECTIVE_TOOLS or (
+                preamble and tool == _TYPE_WORD and _is_ignore_comment(rest)
+            ):
+                return _normalized(comment[index:])
+        index = comment.find("#", index + 1)
+    return None
+
+
+def _tokenized_directives(text: str) -> list[tuple[int, str]] | None:
+    """Return the directives in real comments, or ``None`` when ``text`` does not tokenize."""
+    found: list[tuple[int, str]] = []
+    preamble = True
+    try:
+        for token in tokenize.generate_tokens(io.StringIO(text).readline):
+            if token.type == tokenize.COMMENT:
+                directive = _comment_directive(token.string, preamble=preamble)
+                if directive is not None:
+                    found.append((token.start[0], directive))
+            elif token.type not in _PREAMBLE_TOKENS:
+                preamble = False
+    except (tokenize.TokenError, SyntaxError, ValueError):
+        return None
+    return found
+
+
+def _raw_directives(text: str) -> list[tuple[int, str]]:
+    """Read every line as a comment; the fallback for text that does not tokenize."""
+    found: list[tuple[int, str]] = []
+    preamble = True
+    for number, line in enumerate(text.splitlines(), start=1):
+        stripped = line.strip()
+        directive = _comment_directive(line, preamble=preamble and stripped.startswith("#"))
+        if directive is not None:
+            found.append((number, directive))
+        if stripped and not stripped.startswith("#"):
+            preamble = False
+    return found
+
+
+def _mypy_directives(text: str) -> list[tuple[int, str]]:
+    """Return ``# mypy:`` lines; mypy reads them from raw lines, even inside a string."""
+    found: list[tuple[int, str]] = []
+    for number, line in enumerate(text.splitlines(), start=1):
+        stripped = line.lstrip()
+        if stripped.startswith("#"):
+            tool = _directive_tool(stripped, 0)
+            if tool is not None and tool[0] == MYPY_DIRECTIVE_TOOL:
+                found.append((number, _normalized(stripped)))
+    return found
+
+
+def _scan_text(text: str, cell: int, *, tokens: bool) -> set[Suppression]:
+    lint = _tokenized_directives(text) if tokens else None
+    if lint is None:
+        lint = _raw_directives(text)
+    return {
+        Suppression(cell=cell, line=line, directive=directive)
+        for line, directive in (*lint, *_mypy_directives(text))
+    }
+
+
+def _source_texts(data: bytes) -> set[str]:
+    """Return the text ruff reads (UTF-8) and the text mypy reads (the coding cookie)."""
+    texts = {data.decode("utf-8", errors="replace").removeprefix("﻿")}
+    try:
+        encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
+        texts.add(data.decode(encoding).removeprefix("﻿"))
+    except (SyntaxError, LookupError, UnicodeDecodeError):
+        texts.add(data.decode("latin-1"))
+    return texts
+
+
+def _notebook_cells(data: bytes) -> list[str] | None:
+    """Return the source of every code cell, or ``None`` when ``data`` is no notebook."""
+    try:
+        document: object = json.loads(data)
+    except (ValueError, RecursionError):
+        return None
+    cells = document.get("cells") if isinstance(document, dict) else None
+    if not isinstance(cells, list):
+        return None
+    sources: list[str] = []
+    for cell in cells:
+        if not isinstance(cell, dict):
+            return None
+        if cell.get("cell_type", "code") != "code":
+            continue
+        source = cell.get("source", "")
+        if isinstance(source, list) and all(type(part) is str for part in source):
+            sources.append("".join(source))
+        elif type(source) is str:
+            sources.append(source)
+        else:
+            return None
+    return sources
+
+
+def scan_file_suppressions(data: bytes, *, notebook: bool = False) -> tuple[Suppression, ...]:
+    """Return every file-wide suppression in one source file, sorted.
+
+    Found are ``# ruff:`` and ``# flake8:`` directives in a comment (file exemptions and
+    range directives, whatever follows the colon), ``# mypy:`` inline configuration on any
+    raw line (mypy reads those even inside a string), and a PEP 484 ignore comment before
+    the first statement. Matching is case-insensitive and whitespace-tolerant, a superset of
+    what the tools accept. Source that does not tokenize is scanned line by line. A notebook
+    is scanned cell by cell; one that is not valid JSON is scanned as raw text.
+    """
+    if type(data) is not bytes:
+        raise GuardInputError("invalid_input", "source must be bytes")
+    found: set[Suppression] = set()
+    cells = _notebook_cells(data) if notebook else None
+    if cells is not None:
+        for number, cell in enumerate(cells, start=1):
+            found |= _scan_text(cell, number, tokens=True)
+    else:
+        for text in _source_texts(data):
+            found |= _scan_text(text, 0, tokens=not notebook)
+    return tuple(sorted(found))
+
+
+def _source_suffix(name: str) -> str | None:
+    folded = canonical_name(name)
+    return next((suffix for suffix in SOURCE_SUFFIXES if folded.endswith(suffix)), None)
+
+
+def _read_source(path: Path, rel: str) -> bytes | None:
+    """Read one source file; ``None`` for a dangling symlink, which ``unsafe_symlink`` reports."""
+    try:
+        info = os.stat(path)
+    except OSError as exc:
+        if os.path.islink(path):
+            return None
+        raise GuardInputError("unreadable_tree", f"cannot stat {rel}: {exc}") from exc
+    if not stat.S_ISREG(info.st_mode):
+        raise GuardInputError("unreadable_tree", f"{rel} is not a regular file")
+    if info.st_size > MAX_SOURCE_BYTES:
+        raise GuardInputError("unreadable_tree", f"{rel} is {info.st_size} bytes")
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read(MAX_SOURCE_BYTES + 1)
+    except OSError as exc:
+        raise GuardInputError("unreadable_tree", f"cannot read {rel}: {exc}") from exc
+    if len(data) > MAX_SOURCE_BYTES:
+        raise GuardInputError("unreadable_tree", f"{rel} grew past {MAX_SOURCE_BYTES} bytes")
+    return data
+
+
+def _baseline(base_tree: Path, rel: str, *, notebook: bool) -> Counter[str]:
+    base_path = base_tree / rel
+    if os.path.islink(base_path) or not os.path.lexists(base_path):
+        return Counter()
+    data = _read_source(base_path, f"BASE {rel}")
+    if data is None:
+        return Counter()
+    return Counter(found.directive for found in scan_file_suppressions(data, notebook=notebook))
+
+
+def find_file_suppressions(root: Path, base_tree: Path) -> tuple[Violation, ...]:
+    """Return every file-wide suppression a source file has beyond its ``BASE`` version.
+
+    Every ``.py``, ``.pyi`` and ``.ipynb`` file below ``root`` (tracked or not, suffix in any
+    case) is scanned with ``scan_file_suppressions`` and compared with ``base_tree/<path>``,
+    the ``BASE`` copy. A directive may appear as often as at ``BASE``, anywhere in the file;
+    each extra occurrence, including a widened directive, is ``file_suppression``. A new or
+    renamed file has an empty baseline. ``base_tree`` must be a directory.
+    """
+    if os.path.islink(base_tree) or not os.path.isdir(base_tree):
+        raise GuardInputError("unreadable_input", f"BASE source tree {base_tree} is missing")
+    violations: list[Violation] = []
+    for dirpath, _dirnames, filenames in _walk(root):
+        for name in filenames:
+            suffix = _source_suffix(name)
+            if suffix is None:
+                continue
+            rel = _relative(root, dirpath, name)
+            data = _read_source(Path(dirpath, name), rel)
+            if data is None:
+                continue
+            notebook = suffix == ".ipynb"
+            allowed = _baseline(base_tree, rel, notebook=notebook)
+            for found in scan_file_suppressions(data, notebook=notebook):
+                if allowed[found.directive] > 0:
+                    allowed[found.directive] -= 1
+                    continue
+                violations.append(
+                    Violation(
+                        code=ViolationCode.FILE_SUPPRESSION,
+                        path=rel,
+                        detail=f"{found.location}: {found.directive!r} is not in BASE",
+                    )
+                )
+    return tuple(violations)
+
+
 # --- JUnit -------------------------------------------------------------------------------------
 
 
@@ -1063,8 +1367,9 @@ def run_static(
 ) -> tuple[Violation, ...]:
     """Run every check that needs no test run.
 
-    ``base_dir`` holds ``pyproject.toml`` and ``uv.lock`` from ``BASE`` (both required) and
-    ``TEST_FLOOR`` when ``BASE`` has one. ``index`` is ``git ls-files -s -z`` output.
+    ``base_dir`` holds ``pyproject.toml`` and ``uv.lock`` from ``BASE`` (both required),
+    ``TEST_FLOOR`` when ``BASE`` has one, and ``tree/`` (required) with the ``BASE`` copy of
+    every ``.py``, ``.pyi`` and ``.ipynb`` file. ``index`` is ``git ls-files -s -z`` output.
     ``changed`` is ``git diff --name-only -z BASE HEAD`` output, used only for the reviewer
     notice. ``now`` (default: the current UTC time) dates the ``exclude-newer`` cooldown.
     """
@@ -1078,6 +1383,7 @@ def run_static(
         *find_shadow_configs(repo),
         *find_startup_hooks(repo),
         *find_unsafe_symlinks(repo, tracked),
+        *find_file_suppressions(repo, base_dir / BASE_TREE_DIR),
         *diff_tool_config(base, head),
         *diff_pinned_config(base, head, now=datetime.now(UTC) if now is None else now),
         *diff_lockfile(base_lock, head_lock),

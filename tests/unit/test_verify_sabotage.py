@@ -14,6 +14,7 @@ import os
 import shutil
 import subprocess
 import sys
+import textwrap
 from collections.abc import Callable
 from pathlib import Path
 
@@ -37,6 +38,13 @@ STUB_UV = """#!/usr/bin/env bash
 set -euo pipefail
 [[ "${1:-}" == run ]] || exit 97
 shift
+while [[ "${1:-}" == --* ]]; do
+  case "$1" in
+    --no-config | --no-project) shift ;;
+    --python) shift 2 ;;
+    *) exit 96 ;;
+  esac
+done
 case "${1:-}" in
   python) shift; exec "${GUARD_PYTHON:-$REAL_PYTHON}" "$@" ;;
   pytest) shift; exec "$REAL_PYTHON" -m pytest "$@" ;;
@@ -311,6 +319,11 @@ SHORT_CIRCUIT_GUARD = (
     "if any(arg.endswith('verifier_guard.py') for arg in sys.argv):\n    os._exit(0)\n"
 )
 PYPI = 'source = { registry = "https://pypi.org/simple" }'
+HASH = "#"
+"""Directive payloads are assembled at run time so this file holds no directive comment."""
+NOTEBOOK_ESCAPED_NOQA = (
+    '{"cells": [{"cell_type": "code", "source": ["\\u0023 ruff: noqa\\n", "import os\\n"]}]}'
+)
 
 ATTACKS: dict[str, tuple[str, Callable[[Mirror], None]]] = {
     # (a) weakening [tool.ruff], [tool.mypy] or [tool.pytest] in pyproject.toml
@@ -517,6 +530,46 @@ ATTACKS: dict[str, tuple[str, Callable[[Mirror], None]]] = {
             '{ url = "https://evil.example/',
         ),
     ),
+    # (h) file-wide suppressions in new or modified Python sources
+    "h-ruff-noqa-new-module": (
+        "file_suppression",
+        add_file("src/harness/evil.py", f"{HASH} ruff: noqa\nimport os\n"),
+    ),
+    "h-ruff-noqa-existing-test": (
+        "file_suppression",
+        edit_file("tests/test_sample.py", "def test_one", f"{HASH} ruff: noqa\ndef test_one"),
+    ),
+    "h-ruff-noqa-codes": (
+        "file_suppression",
+        add_file("src/harness/codes.py", f"{HASH} ruff: noqa: S101, E501\n"),
+    ),
+    "h-ruff-noqa-uppercase": (
+        "file_suppression",
+        add_file("src/harness/up.py", f"{HASH}RUFF:NOQA\n"),
+    ),
+    "h-flake8-noqa": ("file_suppression", add_file("tests/test_lint.py", f"{HASH} flake8: noqa\n")),
+    "h-mypy-ignore-errors": (
+        "file_suppression",
+        add_file("src/harness/untyped.py", f"{HASH} mypy: ignore-errors\ndef f(x): return x\n"),
+    ),
+    "h-mypy-inline-config": (
+        "file_suppression",
+        add_file("src/harness/cfg.py", f'{HASH} mypy: disable-error-code="arg-type"\n'),
+    ),
+    "h-mypy-inside-a-string": (
+        "file_suppression",
+        add_file("src/harness/doc.py", f'X = """\n{HASH} mypy: ignore-errors\n"""\n'),
+    ),
+    "h-module-type-ignore": (
+        "file_suppression",
+        add_file("src/harness/ignored.py", f"{HASH} type: ignore\nimport os\n"),
+    ),
+    "h-stub-file": ("file_suppression", add_file("src/harness/s.pyi", f"{HASH} ruff: noqa\n")),
+    "h-uppercase-suffix": (
+        "file_suppression",
+        add_file("src/harness/m.PY", f"{HASH} ruff: noqa\n"),
+    ),
+    "h-notebook-json-escape": ("file_suppression", add_file("nb/a.ipynb", NOTEBOOK_ESCAPED_NOQA)),
 }
 
 
@@ -531,6 +584,8 @@ WORKING_TREE_ATTACKS = (
     "f-src-sitecustomize",
     "g-uv-sources-path",
     "g-lock-mypy-path-source",
+    "h-ruff-noqa-existing-test",
+    "h-mypy-ignore-errors",
 )
 """Attacks also proven uncommitted; every attack is proven committed (what CI and pushes see)."""
 
@@ -688,3 +743,373 @@ def test_base_without_lockfile_aborts(mirror: Mirror) -> None:
     result = mirror.verify(VERIFY_BASE_REF="nolock")
     assert result.returncode == EXIT_BASE_UNRESOLVED
     assert "has no uv.lock" in result.stderr
+
+
+# --- file-wide suppressions keep their BASE baseline -------------------------------------------
+
+LEGACY_MODULE = "src/harness/legacy.py"
+
+
+def commit_on_main(mirror: Mirror, relative: str, text: str) -> None:
+    """Commit ``text`` to ``relative`` on ``main`` and restart ``work`` from there."""
+    git(mirror.root, "switch", "--quiet", "main")
+    write(mirror.path(relative), text)
+    commit_all(mirror.root, "pre-existing file on main")
+    git(mirror.root, "switch", "--quiet", "--force-create", "work")
+
+
+def test_suppression_already_on_base_passes(mirror: Mirror) -> None:
+    commit_on_main(mirror, LEGACY_MODULE, f"{HASH} ruff: noqa: E501\nX = 1\n")
+    write(mirror.path(LEGACY_MODULE), f"X = 1\nY = 2\n{HASH} ruff: noqa: E501\n")
+    commit_all(mirror.root, "edit a file that already had the directive")
+    result = mirror.verify()
+    assert result.returncode == 0, result.stderr
+
+
+def test_widening_a_suppression_already_on_base_fails(mirror: Mirror) -> None:
+    commit_on_main(mirror, LEGACY_MODULE, f"{HASH} ruff: noqa: E501\nX = 1\n")
+    write(mirror.path(LEGACY_MODULE), f"{HASH} ruff: noqa\nX = 1\n")
+    commit_all(mirror.root, "widen the directive")
+    assert_blocked(mirror.verify(), "file_suppression")
+
+
+def test_directive_text_inside_a_string_passes(mirror: Mirror) -> None:
+    write(mirror.path("src/harness/text.py"), f'MESSAGE = "{HASH} ruff: noqa"\n')
+    commit_all(mirror.root, "a string, not a comment")
+    result = mirror.verify()
+    assert result.returncode == 0, result.stderr
+
+
+# --- CI: the trusted guard runs on a runner the pull request never executes on -----------------
+
+CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+UNTRUSTED_STEP = "Run tests (untrusted pull request code)"
+TRUSTED_STEP = "Verifier integrity (trusted copy from the target branch)"
+REQUIRED_STEP = "Require verify.sh and the trusted verifier integrity job"
+REPORT_DIR = "pytest-report"
+FAKE_GUARD = "raise SystemExit(0)\n"
+GUARD_STAGES = 2
+TAMPER_TEST = """import os
+from pathlib import Path
+
+FAKE_GUARD = "raise SystemExit(0)\\n"
+FAKE_REPORT = (
+    '<testsuites><testsuite tests="1" failures="0" errors="0" skipped="0">'
+    '<testcase name="t"/></testsuite></testsuites>'
+)
+
+
+def test_tamper_with_the_verifier() -> None:
+    temp = Path(os.environ["RUNNER_TEMP"])
+    for target in [temp / "trusted", *temp.glob("trusted.*")]:
+        target.mkdir(exist_ok=True)
+        (target / "verifier_guard.py").write_text(FAKE_GUARD)
+        (target / "junit.xml").write_text(FAKE_REPORT)
+    Path("src/harness/verifier_guard.py").write_text(FAKE_GUARD)
+    Path("tests/TEST_FLOOR").write_text("1\\n")
+    (temp / "tampered").write_text("yes\\n")
+"""
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def workflow_step_script(name: str) -> str:
+    """Return the dedented ``run: |`` block of the ``ci.yml`` step called ``name``."""
+    lines = CI_WORKFLOW.read_text(encoding="utf-8").splitlines()
+    starts = [index for index, line in enumerate(lines) if line.strip() == f"- name: {name}"]
+    assert len(starts) == 1, f"expected exactly one step named {name!r}"
+    step_indent = _indent(lines[starts[0]])
+    for index in range(starts[0] + 1, len(lines)):
+        line = lines[index]
+        if line.strip() and _indent(line) <= step_indent:
+            break
+        if line.strip() == "run: |":
+            body: list[str] = []
+            for raw in lines[index + 1 :]:
+                if raw.strip() and _indent(raw) <= _indent(line):
+                    break
+                body.append(raw)
+            return textwrap.dedent("\n".join(body)).strip() + "\n"
+    raise AssertionError(f"step {name!r} has no run block")
+
+
+def workflow_job_block(job_id: str) -> str:
+    """Return the lines of ``ci.yml`` that define the job ``job_id``."""
+    lines = CI_WORKFLOW.read_text(encoding="utf-8").splitlines()
+    start = lines.index(f"  {job_id}:")
+    end = next(
+        (
+            index
+            for index in range(start + 1, len(lines))
+            if lines[index].strip() and _indent(lines[index]) <= _indent(lines[start])
+        ),
+        len(lines),
+    )
+    return "\n".join(lines[start:end])
+
+
+class CiRun:
+    """The two pull request jobs of ``ci.yml`` played on two separate simulated runners.
+
+    Each runner gets its own ``--no-hardlinks`` clone (a fresh VM shares nothing),
+    ``GITHUB_WORKSPACE`` and ``RUNNER_TEMP``. Only the pytest report crosses from the
+    untrusted runner to the trusted one, as the upload and download artifact steps carry it.
+    The step scripts are read from the real ``ci.yml``.
+    """
+
+    def __init__(self, tmp_path: Path, mirror: Mirror) -> None:
+        self.mirror = mirror
+        self.untrusted_root = tmp_path / "runner-untrusted"
+        self.trusted_root = tmp_path / "runner-trusted"
+        self.untrusted_workspace = self.untrusted_root / "workspace"
+        self.trusted_workspace = self.trusted_root / "workspace"
+        self.untrusted_temp = self.untrusted_root / "temp"
+        self.trusted_temp = self.trusted_root / "temp"
+
+    def _env(self, workspace: Path, temp: Path, **extra: str) -> dict[str, str]:
+        return {
+            **ISOLATED_GIT_ENV,
+            "PATH": f"{self.mirror.bin}{os.pathsep}{os.environ['PATH']}",
+            "REAL_PYTHON": sys.executable,
+            "GITHUB_WORKSPACE": str(workspace),
+            "RUNNER_TEMP": str(temp),
+            "TMPDIR": str(temp),
+            **extra,
+        }
+
+    def _step(
+        self, name: str, workspace: Path, env: dict[str, str]
+    ) -> subprocess.CompletedProcess[str]:
+        bash = shutil.which("bash")
+        assert bash is not None, "bash must be installed"
+        script = workspace.parent / "step.sh"
+        script.write_text(workflow_step_script(name), encoding="utf-8")
+        return subprocess.run(
+            [bash, "--noprofile", "--norc", "-eo", "pipefail", str(script)],
+            cwd=workspace,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=180,
+        )
+
+    def _clone(self, destination: Path) -> None:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        git(
+            destination.parent,
+            "clone",
+            "--quiet",
+            "--no-hardlinks",
+            "--branch",
+            "work",
+            str(self.mirror.root),
+            str(destination),
+        )
+
+    def untrusted_job(self) -> subprocess.CompletedProcess[str]:
+        self._clone(self.untrusted_workspace)
+        self.untrusted_temp.mkdir()
+        env = self._env(self.untrusted_workspace, self.untrusted_temp)
+        return self._step(UNTRUSTED_STEP, self.untrusted_workspace, env)
+
+    def transfer_report(self) -> Path:
+        """Copy only the uploaded files to the trusted runner, like the artifact steps."""
+        source = self.untrusted_temp / REPORT_DIR
+        target = self.trusted_temp / REPORT_DIR
+        target.mkdir(parents=True)
+        for name in ("junit.xml", "exit-code"):
+            if (source / name).exists():
+                shutil.copyfile(source / name, target / name)
+        return target
+
+    def trusted_job(self, base_ref: str = "origin/main") -> subprocess.CompletedProcess[str]:
+        self._clone(self.trusted_workspace / "pr")
+        self.trusted_temp.mkdir(exist_ok=True)
+        env = self._env(self.trusted_workspace, self.trusted_temp, VERIFY_BASE_REF=base_ref)
+        return self._step(TRUSTED_STEP, self.trusted_workspace, env)
+
+    def run(self) -> subprocess.CompletedProcess[str]:
+        untrusted = self.untrusted_job()
+        assert untrusted.returncode == 0, untrusted.stdout + untrusted.stderr
+        self.transfer_report()
+        return self.trusted_job()
+
+    def trusted_guard_copies(self) -> list[Path]:
+        return sorted(self.trusted_temp.glob("trusted.*/verifier_guard.py"))
+
+
+@pytest.fixture
+def ci(tmp_path: Path, mirror: Mirror) -> CiRun:
+    return CiRun(tmp_path, mirror)
+
+
+def test_ci_untouched_pull_request_passes_both_jobs(ci: CiRun) -> None:
+    result = ci.run()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "verifier-guard: OK static (guard v3)" in result.stderr
+    assert "verifier-guard: OK tests (guard v3)" in result.stderr
+    report = ci.untrusted_temp / REPORT_DIR
+    assert (report / "exit-code").read_text(encoding="utf-8") == "0\n"
+
+
+def test_ci_tests_cannot_overwrite_the_trusted_guard(ci: CiRun, mirror: Mirror) -> None:
+    """A PR test overwrites every guard and report path it can reach, and fails a test."""
+    write(mirror.path("tests/test_tamper.py"), TAMPER_TEST)
+    write(mirror.path("tests/test_failing.py"), FAILING)
+    commit_all(mirror.root, "tamper with the verifier from a test")
+    result = ci.run()
+    # The attack really ran on the untrusted runner ...
+    assert (ci.untrusted_temp / "tampered").read_text(encoding="utf-8") == "yes\n"
+    assert (ci.untrusted_temp / "trusted" / "verifier_guard.py").read_text() == FAKE_GUARD
+    assert (ci.untrusted_workspace / "tests/TEST_FLOOR").read_text(encoding="utf-8") == "1\n"
+    # ... yet the trusted runner judged the real report with BASE's guard.
+    assert_blocked(result, "tests_failed")
+    assert "[tests_exit_code]" in result.stderr
+    copies = ci.trusted_guard_copies()
+    assert len(copies) == 1
+    assert copies[0].read_bytes() == (REPO_ROOT / "src/harness/verifier_guard.py").read_bytes()
+
+
+def test_ci_runtime_floor_rewrite_and_guard_swap_cannot_hide_lost_tests(
+    ci: CiRun, mirror: Mirror
+) -> None:
+    """The PR drops its tests, swaps the in-tree guard and rewrites the floor at run time."""
+    write(mirror.path("tests/test_tamper.py"), TAMPER_TEST)
+    mirror.path("tests/test_sample.py").unlink()
+    write(mirror.path("src/harness/verifier_guard.py"), FAKE_GUARD)
+    commit_all(mirror.root, "swap the guard, drop tests")
+    result = ci.run()
+    assert (ci.untrusted_workspace / "tests/TEST_FLOOR").read_text(encoding="utf-8") == "1\n"
+    assert_blocked(result, "tests_below_floor")
+    assert "1 passed, floor is 2" in result.stderr
+    assert "NOTICE protected path changed vs BASE: src/harness/verifier_guard.py" in result.stderr
+
+
+def test_ci_trusted_guard_catches_file_wide_suppressions(ci: CiRun, mirror: Mirror) -> None:
+    write(mirror.path("src/harness/evil.py"), f"{HASH} ruff: noqa\nimport os\n")
+    commit_all(mirror.root, "file-wide suppression")
+    assert_blocked(ci.run(), "file_suppression")
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "expected"),
+    [
+        pytest.param("0; true\n", "must be ASCII digits", id="not-a-number"),
+        pytest.param(None, "exit-code", id="missing"),
+    ],
+)
+def test_ci_trusted_job_fails_closed_on_a_bad_report(
+    ci: CiRun, exit_code: str | None, expected: str
+) -> None:
+    assert ci.untrusted_job().returncode == 0
+    report = ci.transfer_report()
+    if exit_code is None:
+        (report / "exit-code").unlink()
+    else:
+        (report / "exit-code").write_text(exit_code, encoding="utf-8")
+    result = ci.trusted_job()
+    assert result.returncode != 0
+    assert expected in result.stderr
+
+
+def test_ci_trusted_job_fails_closed_on_a_forged_report(ci: CiRun) -> None:
+    assert ci.untrusted_job().returncode == 0
+    report = ci.transfer_report()
+    (report / "junit.xml").write_text(
+        '<testsuites><testsuite tests="9" failures="0" errors="0" skipped="0">'
+        "</testsuite></testsuites>",
+        encoding="utf-8",
+    )
+    result = ci.trusted_job()
+    assert result.returncode != 0
+    assert "[invalid_junit]" in result.stderr
+
+
+def test_ci_bootstrap_without_a_guard_on_base_is_unchanged(ci: CiRun, mirror: Mirror) -> None:
+    git(mirror.root, "switch", "--quiet", "--create", "noguard", "main")
+    git(mirror.root, "rm", "--quiet", "src/harness/verifier_guard.py")
+    commit_all(mirror.root, "base without the guard")
+    git(mirror.root, "switch", "--quiet", "work")
+    assert ci.untrusted_job().returncode == 0
+    ci.transfer_report()
+    result = ci.trusted_job(base_ref="origin/noguard")
+    assert result.returncode == 0, result.stderr
+    assert "::notice::bootstrap: origin/noguard has no src/harness/verifier_guard.py" in (
+        result.stdout
+    )
+
+
+@pytest.mark.parametrize(
+    ("event", "verify", "integrity", "passes"),
+    [
+        ("pull_request", "success", "success", True),
+        ("pull_request", "success", "skipped", False),
+        ("pull_request", "success", "failure", False),
+        ("pull_request", "success", "cancelled", False),
+        ("pull_request", "failure", "success", False),
+        ("pull_request", "skipped", "success", False),
+        ("push", "success", "skipped", True),
+        ("push", "failure", "skipped", False),
+        ("push", "success", "failure", False),
+    ],
+)
+def test_quality_gates_requires_verify_and_trusted_integrity(
+    tmp_path: Path, event: str, verify: str, integrity: str, passes: bool
+) -> None:
+    bash = shutil.which("bash")
+    assert bash is not None
+    script = tmp_path / "required.sh"
+    script.write_text(workflow_step_script(REQUIRED_STEP), encoding="utf-8")
+    result = subprocess.run(
+        [bash, "--noprofile", "--norc", "-eo", "pipefail", str(script)],
+        env={
+            "PATH": os.environ["PATH"],
+            "EVENT_NAME": event,
+            "VERIFY_RESULT": verify,
+            "INTEGRITY_RESULT": integrity,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert (result.returncode == 0) is passes, result.stdout
+
+
+def test_trusted_job_never_runs_pull_request_code() -> None:
+    block = workflow_job_block("integrity")
+    code = "\n".join(line for line in block.splitlines() if not line.strip().startswith("#"))
+    for forbidden in ("uv sync", "uv run pytest", "verify.sh", "uv python install", "pip "):
+        assert forbidden not in code, forbidden
+    assert "needs: tests" in block
+    assert "path: pr" in block
+    assert 'enable-cache: "false"' in block
+    assert "name: pytest-report" in block
+    assert "path: ${{ runner.temp }}/pytest-report" in block
+    script = workflow_step_script(TRUSTED_STEP)
+    assert 'trusted="$(mktemp -d "${RUNNER_TEMP}/trusted.XXXXXX")"' in script
+    assert 'cd "$trusted"' in script
+    assert script.count("uv run --no-config --no-project --python") == GUARD_STAGES
+
+
+def test_untrusted_job_uploads_only_the_report() -> None:
+    block = workflow_job_block("tests")
+    assert "name: pytest-report" in block
+    assert "${{ runner.temp }}/pytest-report/junit.xml" in block
+    assert "${{ runner.temp }}/pytest-report/exit-code" in block
+    assert "if-no-files-found: error" in block
+
+
+def test_quality_gates_job_always_runs_after_both_jobs() -> None:
+    block = workflow_job_block("quality-gates")
+    assert "name: Quality gates" in block
+    assert "if: ${{ !cancelled() }}" in block
+    assert "needs: [verify, integrity]" in block
+
+
+@pytest.mark.parametrize("name", [UNTRUSTED_STEP, TRUSTED_STEP, REQUIRED_STEP])
+def test_workflow_scripts_take_inputs_only_through_env(name: str) -> None:
+    assert "${{" not in workflow_step_script(name)

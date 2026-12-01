@@ -57,9 +57,12 @@ or `sitecustomize` from the tree runs inside it. It rejects weakened `[tool.ruff
 `[tool.*]` table (only `[tool.uv] exclude-newer` may move, to at least 7 days in the past),
 a `uv.lock` that swaps or downgrades the toolchain, shadow configuration files,
 `sitecustomize`/`usercustomize` modules, symlinks out of the repository or onto protected
-paths, skipped or xfailed tests, and a test count or floor below `tests/TEST_FLOOR`. On pull requests CI
-also runs the guard copy from the target branch, so a pull request cannot loosen the guard
-that judges it. `tests/unit/test_verify_sabotage.py` proves each attack fails.
+paths, new file-wide suppressions (`# ruff:`, `# flake8:`, `# mypy:` directives and a
+module-level PEP 484 ignore comment) beyond the `BASE` copy of each file, skipped or xfailed
+tests, and a test count or floor below `tests/TEST_FLOOR`. On pull requests CI also runs the
+guard copy from the target branch, on a separate runner where no code from the pull request
+executes, so a pull request cannot loosen or overwrite the guard that judges it.
+`tests/unit/test_verify_sabotage.py` proves each attack fails.
 
 Residual risks:
 
@@ -67,9 +70,10 @@ Residual risks:
   drop the trusted-copy step. GitHub Free offers no required workflows for private
   repositories. Rule 8, human review and the guard's notice of changed protected paths are
   the controls.
-- A `conftest.py` hook can rewrite test outcomes. The cross-checked JUnit counts narrow this
-  but do not close it.
-- Inline `# noqa` and `# type: ignore` are a review rule, not a guard check.
+- The pytest report comes from the pull request's own pytest process, so a `conftest.py`
+  hook can rewrite test outcomes. The cross-checked JUnit counts narrow this but do not
+  close it.
+- Line-level `# noqa` and `# type: ignore` are a review rule, not a guard check.
 - mypy and pytest run with `site`, so `src/` is on their `sys.path`; a module named like one
   of their optional imports would run inside them. A new PyPI dependency can register a
   pytest plugin. Both reach review through the changed-file notices; the guard itself runs

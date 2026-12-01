@@ -42,7 +42,7 @@ Changes reach `main` only through pull requests; see
 
 `ruff check`, `ruff format --check`, `mypy --strict` and `pytest` (warnings are errors),
 wrapped by a verifier integrity guard that rejects weakened configs, shadow configs, unsafe
-symlinks, skipped tests and a shrinking test count.
+symlinks, new file-wide suppressions, skipped tests and a shrinking test count.
 See [docs/engineering/QUALITY_GATES.md](docs/engineering/QUALITY_GATES.md).
 
 ## Security

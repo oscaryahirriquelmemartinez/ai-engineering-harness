@@ -54,6 +54,19 @@ git show "${base}:uv.lock" >"$tmp/base/uv.lock" ||
 if git cat-file -e "${base}:tests/TEST_FLOOR" 2>/dev/null; then
   git show "${base}:tests/TEST_FLOOR" >"$tmp/base/TEST_FLOOR"
 fi
+# BASE copy of every .py, .pyi and .ipynb blob: the baseline for file-wide suppressions.
+mkdir "$tmp/base/tree"
+git ls-tree -r -z "$base" >"$tmp/base-tree"
+while IFS= read -r -d '' entry; do
+  path="${entry#*$'\t'}"
+  [[ "${entry%%$'\t'*}" == *" blob "* ]] || continue
+  case "$path" in
+    *.[pP][yY] | *.[pP][yY][iI] | *.[iI][pP][yY][nN][bB]) ;;
+    *) continue ;;
+  esac
+  mkdir -p -- "$tmp/base/tree/$(dirname -- "$path")"
+  git cat-file blob "${base}:${path}" >"$tmp/base/tree/${path}"
+done <"$tmp/base-tree"
 git ls-files -s -z >"$tmp/index"
 git diff --name-only -z "$base" HEAD >"$tmp/changed"
 
