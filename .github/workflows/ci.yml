@@ -20,11 +20,16 @@ jobs:
     name: Quality gates
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      # BASE for the verifier integrity guard (ADR 0003): the target branch of a pull
+      # request, or the previous tip of main on a push. Passed through env, never inlined.
+      VERIFY_BASE_REF: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Set up uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -33,6 +38,40 @@ jobs:
 
       - name: Install pinned Python (.python-version)
         run: uv python install
+
+      - name: Verifier integrity (trusted main copy)
+        # GitHub runs this workflow from the pull request, so a PR could rewrite verify.sh or
+        # the guard. This step runs the guard as it exists on the target branch instead.
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          guard_path="src/harness/verifier_guard.py"
+          if ! git cat-file -e "${VERIFY_BASE_REF}:${guard_path}" 2>/dev/null; then
+            echo "::notice::bootstrap: ${VERIFY_BASE_REF} has no ${guard_path}; skipping trusted guard"
+            exit 0
+          fi
+          base="$(git merge-base HEAD "$VERIFY_BASE_REF")"
+          git merge-base --is-ancestor "$base" HEAD
+          trusted="${RUNNER_TEMP}/trusted"
+          mkdir -p "${trusted}/base"
+          git show "${VERIFY_BASE_REF}:${guard_path}" >"${trusted}/verifier_guard.py"
+          git show "${base}:pyproject.toml" >"${trusted}/base/pyproject.toml"
+          if git cat-file -e "${base}:tests/TEST_FLOOR" 2>/dev/null; then
+            git show "${base}:tests/TEST_FLOOR" >"${trusted}/base/TEST_FLOOR"
+          fi
+          git ls-files -s -z >"${trusted}/index"
+          git diff --name-only -z "$base" HEAD >"${trusted}/changed"
+          export UV_LOCKED=1
+          unset PYTEST_ADDOPTS PYTEST_PLUGINS
+          uv run python -I "${trusted}/verifier_guard.py" static --repo . \
+            --base-dir "${trusted}/base" --index "${trusted}/index" --changed "${trusted}/changed"
+          set +e
+          uv run pytest -q -c pyproject.toml -p no:cacheprovider -o junit_family=xunit2 \
+            --junitxml="${trusted}/junit.xml"
+          pytest_exit=$?
+          set -e
+          uv run python -I "${trusted}/verifier_guard.py" tests --repo . \
+            --junit "${trusted}/junit.xml" --pytest-exit "$pytest_exit"
 
       - name: Run quality gates
         run: ./scripts/verify.sh

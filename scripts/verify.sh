@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
+# Single entry point for every quality gate, locally, in CI and in .githooks/pre-push.
+# The verifier integrity guard (P3-02, ADR 0003) compares the change against BASE and
+# fails closed. See docs/engineering/QUALITY_GATES.md.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 export UV_LOCKED=1
 export UV_PYTHON_PREFERENCE=only-managed
+unset PYTEST_ADDOPTS PYTEST_PLUGINS
 
 expected_python="Python $(<.python-version)"
 actual_python="$(uv run python --version)"
@@ -17,7 +21,50 @@ for script in scripts/verify.sh scripts/install-hooks.sh .githooks/pre-push; do
   bash -n "$script"
 done
 
-uv run ruff check .
-uv run ruff format --check .
-uv run mypy
-uv run pytest -v
+base_unresolved() {
+  echo "verify: FAIL [base_unresolved] $1" >&2
+  exit 2
+}
+
+# BASE: VERIFY_BASE_REF when set (empty is an error), else the merge base with origin/main,
+# else with main. BASE must be an ancestor of HEAD.
+if [[ -n "${VERIFY_BASE_REF+set}" ]]; then
+  [[ -n "$VERIFY_BASE_REF" ]] || base_unresolved "VERIFY_BASE_REF is set but empty"
+  base="$(git rev-parse --verify --quiet --end-of-options "${VERIFY_BASE_REF}^{commit}")" ||
+    base_unresolved "VERIFY_BASE_REF=${VERIFY_BASE_REF} is not a commit"
+elif base="$(git merge-base HEAD origin/main 2>/dev/null)"; then
+  :
+elif base="$(git merge-base HEAD main 2>/dev/null)"; then
+  :
+else
+  base_unresolved "set VERIFY_BASE_REF or fetch origin/main"
+fi
+git merge-base --is-ancestor "$base" HEAD ||
+  base_unresolved "BASE ${base} is not an ancestor of HEAD"
+echo "Verifier BASE: ${base}"
+
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/verify.XXXXXX")"
+trap 'rm -rf -- "$tmp"' EXIT INT TERM
+mkdir "$tmp/base"
+git show "${base}:pyproject.toml" >"$tmp/base/pyproject.toml" ||
+  base_unresolved "BASE ${base} has no pyproject.toml"
+if git cat-file -e "${base}:tests/TEST_FLOOR" 2>/dev/null; then
+  git show "${base}:tests/TEST_FLOOR" >"$tmp/base/TEST_FLOOR"
+fi
+git ls-files -s -z >"$tmp/index"
+git diff --name-only -z "$base" HEAD >"$tmp/changed"
+
+uv run python -I -m harness.verifier_guard static --repo . --base-dir "$tmp/base" \
+  --index "$tmp/index" --changed "$tmp/changed"
+
+uv run ruff check --config pyproject.toml .
+uv run ruff format --check --config pyproject.toml .
+uv run mypy --config-file pyproject.toml
+
+set +e
+uv run pytest -v -c pyproject.toml -o junit_family=xunit2 --junitxml="$tmp/junit.xml"
+pytest_exit=$?
+set -e
+
+uv run python -I -m harness.verifier_guard tests --repo . --junit "$tmp/junit.xml" \
+  --pytest-exit "$pytest_exit"
