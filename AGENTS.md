@@ -11,9 +11,10 @@ item per branch. Roadmap: `docs/product/PRD.md`.
 ## Layout
 
 - `src/harness/` - typed package: `autonomy.py` (levels), `actions.py` (catalog),
-  `policy.py` (fail-closed `evaluate()`; ask it before acting, ADR 0002)
+  `policy.py` (fail-closed `evaluate()`; ask it before acting, ADR 0002),
+  `path_gate.py` + `verifier_guard.py` (P3-02 integrity guard, ADR 0003)
 - `tests/unit/` - unit tests (pytest, `--import-mode=importlib`)
-- `scripts/verify.sh` - the only supported way to run quality gates
+- `scripts/verify.sh` - the only supported way to run quality gates; `tests/TEST_FLOOR` only rises
 - `scripts/install-hooks.sh` - enables versioned hooks (`core.hooksPath=.githooks`)
 - `.githooks/pre-push` - blocks pushes/deletions of `main`, runs `verify.sh` otherwise
 - `.github/workflows/ci.yml` - CI, runs `scripts/verify.sh`
@@ -65,12 +66,14 @@ and calling external services are Level 3.
 - `git reset --hard`, `rm -rf` and other destructive local operations are Level 3
   (`destructive_local_operation`): each needs explicit human approval.
 - Never commit secrets; `.env*` files are ignored.
+- Never edit gate paths or weaken `[tool.*]`: `evaluate_path_edit()` denies them (ADR 0003).
 
 ## References
 
 - `docs/product/PRD.md`
 - `docs/architecture/SYSTEM_ARCHITECTURE.md`
 - `docs/architecture/ADR/0001-engineering-harness.md`
+- `docs/architecture/ADR/0003-verifier-integrity-guard.md`
 - `docs/engineering/QUALITY_GATES.md`
 - `docs/engineering/SECURITY.md`
 - `docs/audit/audit.md` (Phase 2 verdicts and ordered Phase 3 backlog)

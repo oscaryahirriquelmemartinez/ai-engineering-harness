@@ -4,7 +4,8 @@
 
 The harness has no runtime services yet. Its architecture is the development system itself:
 how code is installed, checked and documented so that later phases inherit the same
-guarantees. Phase 3 adds pure library components, starting with policy as code (P3-01).
+guarantees. Phase 3 adds pure library components, starting with policy as code (P3-01)
+and the verifier integrity guard (P3-02).
 
 ```
 Developer / Agent
@@ -13,10 +14,10 @@ Developer / Agent
 uv (Python 3.12, uv.lock, exclude-newer)
       |
       v
-scripts/verify.sh  --->  ruff check -> ruff format --check -> mypy --strict -> pytest
-      ^
+scripts/verify.sh  --->  BASE -> guard static -> ruff check -> ruff format --check
+      ^                    -> mypy --strict -> pytest (JUnit) -> guard tests
       |
-GitHub Actions (ci.yml, SHA-pinned, contents: read)
+GitHub Actions (ci.yml, SHA-pinned, contents: read, plus trusted guard copy from main)
 ```
 
 ## Components
@@ -29,6 +30,9 @@ GitHub Actions (ci.yml, SHA-pinned, contents: read)
 | `src/harness/autonomy.py` | `AutonomyLevel` and `requires_human_approval()` |
 | `src/harness/actions.py` | Immutable `Action` catalog: `REQUIRED_LEVEL` and `FORBIDDEN` partition |
 | `src/harness/policy.py` | Pure, fail-closed `evaluate()` returning `Decision` receipts ([ADR 0002](ADR/0002-policy-as-code.md)) |
+| `src/harness/verifier_guard.py` | Stdlib-only guard: anti-weakening, shadow configs, symlinks, JUnit and floor checks ([ADR 0003](ADR/0003-verifier-integrity-guard.md)) |
+| `src/harness/path_gate.py` | `evaluate_path_edit()`: protected gate paths are `TAMPER_WITH_VERIFICATION_GATES` |
+| `tests/TEST_FLOOR` | Committed minimum number of passing tests; may only rise |
 | `tests/unit/` | Unit tests for the package |
 | `scripts/verify.sh` | Single quality-gate entry point |
 | `.github/workflows/ci.yml` | Runs the same script on GitHub-hosted runners |
@@ -64,6 +68,21 @@ Action ──> required_level() ──> evaluate(action, granted, human_approved
 - `.githooks/pre-push` enforces the `main` rules independently in Bash. Tests keep the two in
   parity (ADR 0002).
 
+## Verifier integrity (P3-02)
+
+```
+path ──> classify_path_edit() ──> evaluate()      protected or invalid -> TAMPER (FORBIDDEN)
+                                                  otherwise            -> EDIT_FILES
+
+verify.sh: BASE snapshot (mktemp) ──> guard static ──> lint/types ──> pytest --junitxml
+                                                                        ──> guard tests
+```
+
+- `verifier_guard.py` imports only the standard library and nothing from `harness`. It
+  never runs git; `verify.sh` passes it a snapshot of `BASE`.
+- `path_gate.py` is pure, like `policy.py`. Symlinks that would alias a protected path are
+  rejected by the guard, not by the gate.
+
 ## Data flow of a change
 
 1. Agent or engineer edits code under `src/` or `tests/`.
@@ -77,6 +96,7 @@ Action ──> required_level() ──> evaluate(action, granted, human_approved
 
 - New packages live under `src/` and are added to mypy `files` and ruff `src`.
 - New gates are added to `scripts/verify.sh` only, so CI picks them up automatically.
+- New tests raise `tests/TEST_FLOOR` in the same change.
 - New decisions are recorded as ADRs under `docs/architecture/ADR/`.
 - New actions are added to `harness.actions` together with their `SECURITY.md` statement and
   the parity table in `tests/unit/test_actions.py`.

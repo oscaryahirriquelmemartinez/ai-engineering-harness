@@ -25,7 +25,8 @@ Changes reach `main` only through pull requests; see
 
 | Path | Purpose |
 |---|---|
-| `src/harness/` | Typed Python package: autonomy levels, `Action` catalog and fail-closed `evaluate()` policy |
+| `src/harness/` | Typed Python package: autonomy levels, `Action` catalog, fail-closed `evaluate()` policy, path gate and verifier integrity guard |
+| `tests/TEST_FLOOR` | Minimum number of passing tests; may only rise |
 | `tests/unit/` | Fast, isolated unit tests |
 | `scripts/verify.sh` | Single entry point for all quality gates (local and CI) |
 | `scripts/install-hooks.sh` | Points `core.hooksPath` at `.githooks/` |
@@ -39,7 +40,9 @@ Changes reach `main` only through pull requests; see
 
 ## Quality gates
 
-`ruff check`, `ruff format --check`, `mypy --strict` and `pytest` (warnings are errors).
+`ruff check`, `ruff format --check`, `mypy --strict` and `pytest` (warnings are errors),
+wrapped by a verifier integrity guard that rejects weakened configs, shadow configs, unsafe
+symlinks, skipped tests and a shrinking test count.
 See [docs/engineering/QUALITY_GATES.md](docs/engineering/QUALITY_GATES.md).
 
 ## Security
