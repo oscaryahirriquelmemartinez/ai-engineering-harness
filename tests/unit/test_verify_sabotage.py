@@ -1028,7 +1028,7 @@ def test_ci_trusted_job_fails_closed_on_a_forged_report(ci: CiRun) -> None:
     assert "[invalid_junit]" in result.stderr
 
 
-def test_ci_bootstrap_without_a_guard_on_base_is_unchanged(ci: CiRun, mirror: Mirror) -> None:
+def test_ci_trusted_job_fails_closed_without_a_guard_on_base(ci: CiRun, mirror: Mirror) -> None:
     git(mirror.root, "switch", "--quiet", "--create", "noguard", "main")
     git(mirror.root, "rm", "--quiet", "src/harness/verifier_guard.py")
     commit_all(mirror.root, "base without the guard")
@@ -1036,10 +1036,27 @@ def test_ci_bootstrap_without_a_guard_on_base_is_unchanged(ci: CiRun, mirror: Mi
     assert ci.untrusted_job().returncode == 0
     ci.transfer_report()
     result = ci.trusted_job(base_ref="origin/noguard")
-    assert result.returncode == 0, result.stderr
-    assert "::notice::bootstrap: origin/noguard has no src/harness/verifier_guard.py" in (
-        result.stdout
-    )
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "::error::origin/noguard has no src/harness/verifier_guard.py" in result.stdout
+    assert "verifier-guard: OK" not in result.stderr
+    assert ci.trusted_guard_copies() == []
+
+
+def test_ci_trusted_job_fails_closed_on_an_unknown_base_ref(ci: CiRun) -> None:
+    assert ci.untrusted_job().returncode == 0
+    ci.transfer_report()
+    result = ci.trusted_job(base_ref="origin/does-not-exist")
+    assert result.returncode != 0, result.stdout + result.stderr
+    expected = "::error::origin/does-not-exist has no src/harness/verifier_guard.py"
+    assert expected in result.stdout
+    assert ci.trusted_guard_copies() == []
+
+
+def test_ci_trusted_step_has_no_bootstrap_skip() -> None:
+    script = workflow_step_script(TRUSTED_STEP)
+    assert "exit 0" not in script
+    assert "::notice::" not in script
+    assert "skipping" not in script.lower()
 
 
 @pytest.mark.parametrize(

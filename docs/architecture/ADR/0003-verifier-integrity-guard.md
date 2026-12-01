@@ -108,7 +108,9 @@ work was done.
    - `Quality gates`, the required check, always runs and passes only when `verify.sh`
      passed and, on a pull request, the trusted job passed (a skipped job would count as
      passing for branch protection).
-   On the bootstrap PR that introduces the guard, the trusted job logs a notice and skips.
+   The trusted job fails closed: when the target branch has no `src/harness/verifier_guard.py`
+   (or the ref is unknown), it reports an error and exits non-zero. The one-time bootstrap
+   skip used by the PR that introduced the guard was removed once the guard reached `main`.
 8. **Hardening of `verify.sh`.** `PYTEST_ADDOPTS` and `PYTEST_PLUGINS` are unset. ruff, mypy
    and pytest receive the root `pyproject.toml` explicitly. The guard runs by file path
    under `python -I -S`. `-I` keeps its directory, `PYTHON*` variables and the user site
