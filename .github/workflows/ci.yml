@@ -104,8 +104,8 @@ jobs:
           report="${RUNNER_TEMP}/pytest-report"
           guard_path="src/harness/verifier_guard.py"
           if ! git -C "$repo" cat-file -e "${VERIFY_BASE_REF}:${guard_path}" 2>/dev/null; then
-            echo "::notice::bootstrap: ${VERIFY_BASE_REF} has no ${guard_path}; skipping trusted guard"
-            exit 0
+            echo "::error::${VERIFY_BASE_REF} has no ${guard_path}"
+            exit 1
           fi
           base="$(git -C "$repo" merge-base HEAD "$VERIFY_BASE_REF")"
           git -C "$repo" merge-base --is-ancestor "$base" HEAD
