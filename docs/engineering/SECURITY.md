@@ -33,9 +33,12 @@ Rules for pushing and agent execution:
    `scripts/install-hooks.sh`; commit identity is passed per command with `git -c`.
 7. Never pass approval or sandbox bypass flags to an agent CLI
    (`--dangerously-bypass-approvals-and-sandbox`, `--permission-mode bypassPermissions`).
-8. Never edit the verification gates (`scripts/verify.sh`, `.githooks/`, `.github/workflows/`,
-   `[tool.*]` in `pyproject.toml`) inside the change those gates verify. A gate change is
-   its own reviewed pull request.
+8. Never edit the verification gates (`scripts/verify.sh`, `scripts/install-hooks.sh`,
+   `src/harness/verifier_guard.py`, `src/harness/path_gate.py`, `tests/TEST_FLOOR`,
+   `.githooks/`, `.github/workflows/`, `[tool.*]` in `pyproject.toml`) inside the change
+   those gates verify. `harness.path_gate` denies edits to these paths at every autonomy
+   level, even with approval, and `scripts/verify.sh` rejects weakened `[tool.*]` tables
+   (ADR 0003). A gate change is its own reviewed pull request.
 
 The prohibitions in rules 3 to 8, the "never add or change remotes" clause of rule 2 and the
 secrets rule below are the `FORBIDDEN` actions in `harness.actions`. Rule 1 (verify before
@@ -44,6 +47,39 @@ enforced by `.githooks/pre-push`, and the remote a push targets is checked by th
 planned in P3-05. `tests/unit/test_actions.py` fails if this policy and the catalog drift
 apart. `tests/unit/test_git_hooks.py` runs `.githooks/pre-push` and `evaluate()` over one
 shared table of pushes and deletions and requires both outcomes.
+
+## Verifier integrity (P3-02)
+
+The verifier integrity guard ([ADR 0003](../architecture/ADR/0003-verifier-integrity-guard.md))
+runs inside `scripts/verify.sh` against `BASE`, under `python -I -S` so that no `.pth` path
+or `sitecustomize` from the tree runs inside it. It rejects weakened `[tool.ruff]`,
+`[tool.mypy]` and `[tool.pytest]` tables, any change to `[build-system]` or another
+`[tool.*]` table (only `[tool.uv] exclude-newer` may move, to at least 7 days in the past),
+a `uv.lock` that swaps or downgrades the toolchain, shadow configuration files,
+`sitecustomize`/`usercustomize` modules, symlinks out of the repository or onto protected
+paths, new file-wide suppressions (`# ruff:`, `# flake8:`, `# mypy:` directives and a
+module-level PEP 484 ignore comment) beyond the `BASE` copy of each file, skipped or xfailed
+tests, and a test count or floor below `tests/TEST_FLOOR`. On pull requests CI also runs the
+guard copy from the target branch, on a separate runner where no code from the pull request
+executes, so a pull request cannot loosen or overwrite the guard that judges it.
+`tests/unit/test_verify_sabotage.py` proves each attack fails.
+
+Residual risks:
+
+- GitHub runs the workflow from the pull request, so a pull request that edits `ci.yml` can
+  drop the trusted-copy step. GitHub Free offers no required workflows for private
+  repositories. Rule 8, human review and the guard's notice of changed protected paths are
+  the controls.
+- The pytest report comes from the pull request's own pytest process, so a `conftest.py`
+  hook can rewrite test outcomes. The cross-checked JUnit counts narrow this but do not
+  close it.
+- Line-level `# noqa` and `# type: ignore` are a review rule, not a guard check.
+- mypy and pytest run with `site`, so `src/` is on their `sys.path`; a module named like one
+  of their optional imports would run inside them. A new PyPI dependency can register a
+  pytest plugin. Both reach review through the changed-file notices; the guard itself runs
+  without `site`.
+- `VERIFY_BASE_REF` is chosen by whoever runs `verify.sh` locally. CI sets it itself, and
+  any value must be an ancestor of `HEAD`.
 
 ## Protection of `main`
 

@@ -1,4 +1,5 @@
 from importlib.metadata import version
+from pathlib import Path
 
 import pytest
 
@@ -25,3 +26,11 @@ def test_autonomy_levels_are_strictly_ordered() -> None:
 )
 def test_requires_human_approval(level: AutonomyLevel, expected: bool) -> None:
     assert requires_human_approval(level) is expected
+
+
+AGENTS_MD_MAX_LINES = 80
+
+
+def test_agents_md_stays_short() -> None:
+    agents = Path(__file__).resolve().parents[2] / "AGENTS.md"
+    assert len(agents.read_text(encoding="utf-8").splitlines()) <= AGENTS_MD_MAX_LINES

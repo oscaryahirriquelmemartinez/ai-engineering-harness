@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
+# Single entry point for every quality gate, locally, in CI and in .githooks/pre-push.
+# The verifier integrity guard (P3-02, ADR 0003) compares the change against BASE and
+# fails closed. It runs under `python -I -S`: no site, so no .pth path or sitecustomize from
+# the tree reaches it. See docs/engineering/QUALITY_GATES.md.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 export UV_LOCKED=1
 export UV_PYTHON_PREFERENCE=only-managed
+unset PYTEST_ADDOPTS PYTEST_PLUGINS
 
 expected_python="Python $(<.python-version)"
 actual_python="$(uv run python --version)"
@@ -17,7 +22,65 @@ for script in scripts/verify.sh scripts/install-hooks.sh .githooks/pre-push; do
   bash -n "$script"
 done
 
-uv run ruff check .
-uv run ruff format --check .
-uv run mypy
-uv run pytest -v
+base_unresolved() {
+  echo "verify: FAIL [base_unresolved] $1" >&2
+  exit 2
+}
+
+# BASE: VERIFY_BASE_REF when set (empty is an error), else the merge base with origin/main,
+# else with main. BASE must be an ancestor of HEAD.
+if [[ -n "${VERIFY_BASE_REF+set}" ]]; then
+  [[ -n "$VERIFY_BASE_REF" ]] || base_unresolved "VERIFY_BASE_REF is set but empty"
+  base="$(git rev-parse --verify --quiet --end-of-options "${VERIFY_BASE_REF}^{commit}")" ||
+    base_unresolved "VERIFY_BASE_REF=${VERIFY_BASE_REF} is not a commit"
+elif base="$(git merge-base HEAD origin/main 2>/dev/null)"; then
+  :
+elif base="$(git merge-base HEAD main 2>/dev/null)"; then
+  :
+else
+  base_unresolved "set VERIFY_BASE_REF or fetch origin/main"
+fi
+git merge-base --is-ancestor "$base" HEAD ||
+  base_unresolved "BASE ${base} is not an ancestor of HEAD"
+echo "Verifier BASE: ${base}"
+
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/verify.XXXXXX")"
+trap 'rm -rf -- "$tmp"' EXIT INT TERM
+mkdir "$tmp/base"
+git show "${base}:pyproject.toml" >"$tmp/base/pyproject.toml" ||
+  base_unresolved "BASE ${base} has no pyproject.toml"
+git show "${base}:uv.lock" >"$tmp/base/uv.lock" ||
+  base_unresolved "BASE ${base} has no uv.lock"
+if git cat-file -e "${base}:tests/TEST_FLOOR" 2>/dev/null; then
+  git show "${base}:tests/TEST_FLOOR" >"$tmp/base/TEST_FLOOR"
+fi
+# BASE copy of every .py, .pyi and .ipynb blob: the baseline for file-wide suppressions.
+mkdir "$tmp/base/tree"
+git ls-tree -r -z "$base" >"$tmp/base-tree"
+while IFS= read -r -d '' entry; do
+  path="${entry#*$'\t'}"
+  [[ "${entry%%$'\t'*}" == *" blob "* ]] || continue
+  case "$path" in
+    *.[pP][yY] | *.[pP][yY][iI] | *.[iI][pP][yY][nN][bB]) ;;
+    *) continue ;;
+  esac
+  mkdir -p -- "$tmp/base/tree/$(dirname -- "$path")"
+  git cat-file blob "${base}:${path}" >"$tmp/base/tree/${path}"
+done <"$tmp/base-tree"
+git ls-files -s -z >"$tmp/index"
+git diff --name-only -z "$base" HEAD >"$tmp/changed"
+
+uv run python -I -S src/harness/verifier_guard.py static --repo . --base-dir "$tmp/base" \
+  --index "$tmp/index" --changed "$tmp/changed"
+
+uv run ruff check --config pyproject.toml .
+uv run ruff format --check --config pyproject.toml .
+uv run mypy --config-file pyproject.toml
+
+set +e
+uv run pytest -v -c pyproject.toml -o junit_family=xunit2 --junitxml="$tmp/junit.xml"
+pytest_exit=$?
+set -e
+
+uv run python -I -S src/harness/verifier_guard.py tests --repo . --junit "$tmp/junit.xml" \
+  --pytest-exit "$pytest_exit"

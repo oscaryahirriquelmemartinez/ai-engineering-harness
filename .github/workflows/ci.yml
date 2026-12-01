@@ -16,8 +16,11 @@ env:
   UV_PYTHON_PREFERENCE: only-managed
 
 jobs:
-  verify:
-    name: Quality gates
+  tests:
+    # Runs the pull request's own tests. Everything here is untrusted: its only output is the
+    # pytest report artifact, read as data by the integrity job on a separate runner (ADR 0003).
+    name: Untrusted test run
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -34,5 +37,160 @@ jobs:
       - name: Install pinned Python (.python-version)
         run: uv python install
 
+      - name: Run tests (untrusted pull request code)
+        run: |
+          set -euo pipefail
+          report="${RUNNER_TEMP}/pytest-report"
+          mkdir -p "$report"
+          export UV_LOCKED=1
+          unset PYTEST_ADDOPTS PYTEST_PLUGINS
+          set +e
+          uv run pytest -q -c pyproject.toml -p no:cacheprovider -o junit_family=xunit2 \
+            --junitxml="${report}/junit.xml"
+          pytest_exit=$?
+          set -e
+          printf '%s\n' "$pytest_exit" >"${report}/exit-code"
+
+      - name: Upload the pytest report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pytest-report
+          path: |
+            ${{ runner.temp }}/pytest-report/junit.xml
+            ${{ runner.temp }}/pytest-report/exit-code
+          if-no-files-found: error
+          retention-days: 1
+
+  integrity:
+    # Runs the guard as it exists on the target branch. No code from the pull request runs on
+    # this runner: no `uv sync`, no project environment, no pytest. The pull request is a
+    # clean checkout read as data, so nothing can overwrite the guard, the interpreter, the
+    # BASE snapshot or the floor between the two guard stages.
+    name: Verifier integrity (trusted)
+    if: github.event_name == 'pull_request'
+    needs: tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      VERIFY_BASE_REF: ${{ format('origin/{0}', github.base_ref) }}
+    steps:
+      - name: Check out the pull request as data
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          path: pr
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.13.9"
+          enable-cache: "false"
+
+      - name: Download the pytest report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pytest-report
+          path: ${{ runner.temp }}/pytest-report
+
+      - name: Verifier integrity (trusted copy from the target branch)
+        # The guard runs from a fresh mktemp directory outside the checkout, through
+        # `uv run --no-config --no-project` and `python -I -S`, so no uv configuration, .pth
+        # path or sitecustomize from the pull request reaches it. The floor is read from the
+        # clean checkout, never from a tree the tests could have written to.
+        run: |
+          set -euo pipefail
+          repo="${GITHUB_WORKSPACE}/pr"
+          report="${RUNNER_TEMP}/pytest-report"
+          guard_path="src/harness/verifier_guard.py"
+          if ! git -C "$repo" cat-file -e "${VERIFY_BASE_REF}:${guard_path}" 2>/dev/null; then
+            echo "::notice::bootstrap: ${VERIFY_BASE_REF} has no ${guard_path}; skipping trusted guard"
+            exit 0
+          fi
+          base="$(git -C "$repo" merge-base HEAD "$VERIFY_BASE_REF")"
+          git -C "$repo" merge-base --is-ancestor "$base" HEAD
+          trusted="$(mktemp -d "${RUNNER_TEMP}/trusted.XXXXXX")"
+          mkdir "${trusted}/base" "${trusted}/base/tree"
+          git -C "$repo" show "${VERIFY_BASE_REF}:${guard_path}" >"${trusted}/verifier_guard.py"
+          git -C "$repo" show "${base}:pyproject.toml" >"${trusted}/base/pyproject.toml"
+          git -C "$repo" show "${base}:uv.lock" >"${trusted}/base/uv.lock"
+          if git -C "$repo" cat-file -e "${base}:tests/TEST_FLOOR" 2>/dev/null; then
+            git -C "$repo" show "${base}:tests/TEST_FLOOR" >"${trusted}/base/TEST_FLOOR"
+          fi
+          git -C "$repo" ls-tree -r -z "$base" >"${trusted}/base-tree"
+          while IFS= read -r -d '' entry; do
+            path="${entry#*$'\t'}"
+            [[ "${entry%%$'\t'*}" == *" blob "* ]] || continue
+            case "$path" in
+              *.[pP][yY] | *.[pP][yY][iI] | *.[iI][pP][yY][nN][bB]) ;;
+              *) continue ;;
+            esac
+            mkdir -p -- "${trusted}/base/tree/$(dirname -- "$path")"
+            git -C "$repo" cat-file blob "${base}:${path}" >"${trusted}/base/tree/${path}"
+          done <"${trusted}/base-tree"
+          git -C "$repo" ls-files -s -z >"${trusted}/index"
+          git -C "$repo" diff --name-only -z "$base" HEAD >"${trusted}/changed"
+          python_version="$(git -C "$repo" show "${base}:.python-version")"
+          pytest_exit="$(<"${report}/exit-code")"
+          cd "$trusted"
+          uv run --no-config --no-project --python "$python_version" python -I -S "${trusted}/verifier_guard.py" static \
+            --repo "$repo" --base-dir "${trusted}/base" --index "${trusted}/index" --changed "${trusted}/changed"
+          uv run --no-config --no-project --python "$python_version" python -I -S "${trusted}/verifier_guard.py" tests \
+            --repo "$repo" --junit "${report}/junit.xml" --pytest-exit "$pytest_exit"
+
+  verify:
+    name: verify.sh
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      # BASE for the verifier integrity guard (ADR 0003): the target branch of a pull
+      # request, or the previous tip of main on a push. Passed through env, never inlined.
+      VERIFY_BASE_REF: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.13.9"
+
+      - name: Install pinned Python (.python-version)
+        run: uv python install
+
       - name: Run quality gates
         run: ./scripts/verify.sh
+
+  quality-gates:
+    # The required check. A skipped job counts as passing for branch protection, so this job
+    # always runs and passes only when verify.sh passed and, on a pull request, the trusted
+    # integrity job passed too.
+    name: Quality gates
+    if: ${{ !cancelled() }}
+    needs: [verify, integrity]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require verify.sh and the trusted verifier integrity job
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          VERIFY_RESULT: ${{ needs.verify.result }}
+          INTEGRITY_RESULT: ${{ needs.integrity.result }}
+        run: |
+          set -euo pipefail
+          status=0
+          if [[ "$VERIFY_RESULT" != success ]]; then
+            echo "::error::verify.sh ended as '${VERIFY_RESULT}'"
+            status=1
+          fi
+          case "${EVENT_NAME}:${INTEGRITY_RESULT}" in
+            *:success | push:skipped) ;;
+            *)
+              echo "::error::trusted verifier integrity ended as '${INTEGRITY_RESULT}' on ${EVENT_NAME}"
+              status=1
+              ;;
+          esac
+          exit "$status"

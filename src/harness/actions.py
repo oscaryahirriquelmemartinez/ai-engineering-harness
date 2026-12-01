@@ -68,7 +68,12 @@ class Action(StrEnum):
     USE_BYPASS_FLAGS = "use_bypass_flags"
     """Pass approval or sandbox bypass flags to an agent CLI (Decision 3)."""
     TAMPER_WITH_VERIFICATION_GATES = "tamper_with_verification_gates"
-    """Edit the gates that verify the change being made (``scripts/verify.sh``, hooks, CI)."""
+    """Edit the gates that verify the change being made.
+
+    ``harness.path_gate`` maps edits of ``scripts/verify.sh``, ``scripts/install-hooks.sh``,
+    ``src/harness/verifier_guard.py``, ``src/harness/path_gate.py``, ``tests/TEST_FLOOR``,
+    ``.githooks/`` and ``.github/workflows/`` to this action.
+    """
     COMMIT_SECRETS = "commit_secrets"
     """Commit secrets, tokens or keys."""
 

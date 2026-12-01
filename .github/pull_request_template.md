@@ -15,6 +15,8 @@
 - [ ] `Interpreter: Python 3.12.16` appears in the local `verify.sh` output and in the
       `Quality gates` CI log.
 - [ ] New or changed behaviour is covered by tests.
+- [ ] `tests/TEST_FLOOR` was not lowered; it was raised if tests were added.
+- [ ] Every `verifier-guard: NOTICE protected path changed` line is explained in Scope.
 
 ## Safety
 
