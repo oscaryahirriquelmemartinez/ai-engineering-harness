@@ -33,9 +33,12 @@ Rules for pushing and agent execution:
    `scripts/install-hooks.sh`; commit identity is passed per command with `git -c`.
 7. Never pass approval or sandbox bypass flags to an agent CLI
    (`--dangerously-bypass-approvals-and-sandbox`, `--permission-mode bypassPermissions`).
-8. Never edit the verification gates (`scripts/verify.sh`, `.githooks/`, `.github/workflows/`,
-   `[tool.*]` in `pyproject.toml`) inside the change those gates verify. A gate change is
-   its own reviewed pull request.
+8. Never edit the verification gates (`scripts/verify.sh`, `scripts/install-hooks.sh`,
+   `src/harness/verifier_guard.py`, `src/harness/path_gate.py`, `tests/TEST_FLOOR`,
+   `.githooks/`, `.github/workflows/`, `[tool.*]` in `pyproject.toml`) inside the change
+   those gates verify. `harness.path_gate` denies edits to these paths at every autonomy
+   level, even with approval, and `scripts/verify.sh` rejects weakened `[tool.*]` tables
+   (ADR 0003). A gate change is its own reviewed pull request.
 
 The prohibitions in rules 3 to 8, the "never add or change remotes" clause of rule 2 and the
 secrets rule below are the `FORBIDDEN` actions in `harness.actions`. Rule 1 (verify before
