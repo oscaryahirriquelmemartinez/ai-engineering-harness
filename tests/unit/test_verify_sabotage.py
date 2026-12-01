@@ -12,6 +12,7 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,7 @@ COPIED_FILES = (
     "scripts/verify.sh",
     "scripts/install-hooks.sh",
     ".githooks/pre-push",
+    "src/harness/verifier_guard.py",
 )
 SAMPLE_TESTS = "def test_one() -> None:\n    pass\n\n\ndef test_two() -> None:\n    pass\n"
 MIRROR_FLOOR = "2\n"
@@ -78,29 +80,34 @@ def commit_all(repo: Path, message: str) -> None:
     git(repo, "commit", "--quiet", "--allow-empty", f"--message={message}")
 
 
-class Mirror:
-    """A throwaway repository that mirrors the gate files of this one."""
+def build_template(root: Path) -> None:
+    """Create the mirror once: an empty root commit, then the gate files on ``main``."""
+    root.mkdir()
+    git(root, "init", "--quiet", "--initial-branch=main")
+    commit_all(root, "empty root commit")
+    for relative in COPIED_FILES:
+        target = root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO_ROOT / relative, target)
+    write(root / "tests" / "test_sample.py", SAMPLE_TESTS)
+    write(root / "tests" / "TEST_FLOOR", MIRROR_FLOOR)
+    commit_all(root, "base")
+    git(root, "switch", "--quiet", "--create", "work")
 
-    def __init__(self, tmp_path: Path) -> None:
+
+class Mirror:
+    """A throwaway copy of the template repository, with its own stub ``uv`` and ``TMPDIR``."""
+
+    def __init__(self, tmp_path: Path, template: Path) -> None:
         self.root = tmp_path / "mirror"
         self.tmpdir = tmp_path / "tmpdir"
         self.bin = tmp_path / "bin"
-        self.root.mkdir()
+        shutil.copytree(template, self.root, symlinks=True)
         self.tmpdir.mkdir()
         self.bin.mkdir()
         stub = self.bin / "uv"
         stub.write_text(STUB_UV, encoding="utf-8")
         stub.chmod(0o755)
-        git(self.root, "init", "--quiet", "--initial-branch=main")
-        commit_all(self.root, "empty root commit")
-        for relative in COPIED_FILES:
-            target = self.root / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(REPO_ROOT / relative, target)
-        write(self.root / "tests" / "test_sample.py", SAMPLE_TESTS)
-        write(self.root / "tests" / "TEST_FLOOR", MIRROR_FLOOR)
-        commit_all(self.root, "base")
-        git(self.root, "switch", "--quiet", "--create", "work")
 
     def path(self, relative: str) -> Path:
         return self.root / relative
@@ -134,9 +141,16 @@ class Mirror:
         return result
 
 
+@pytest.fixture(scope="session")
+def mirror_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("template") / "mirror"
+    build_template(root)
+    return root
+
+
 @pytest.fixture
-def mirror(tmp_path: Path) -> Mirror:
-    return Mirror(tmp_path)
+def mirror(tmp_path: Path, mirror_template: Path) -> Mirror:
+    return Mirror(tmp_path, mirror_template)
 
 
 def assert_blocked(result: subprocess.CompletedProcess[str], code: str) -> None:
@@ -204,3 +218,290 @@ def test_stub_rejects_unexpected_uv_usage(mirror: Mirror) -> None:
         [str(mirror.bin / "uv"), "sync"], capture_output=True, check=False, timeout=30
     )
     assert result.returncode != 0
+
+
+# --- attack helpers ----------------------------------------------------------------------------
+
+
+def edit_pyproject(old: str, new: str) -> Callable[[Mirror], None]:
+    def attack(mirror: Mirror) -> None:
+        path = mirror.path("pyproject.toml")
+        text = path.read_text(encoding="utf-8")
+        assert old in text, f"attack anchor {old!r} is missing from pyproject.toml"
+        path.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+    return attack
+
+
+def drop_table(start: str, end: str) -> Callable[[Mirror], None]:
+    def attack(mirror: Mirror) -> None:
+        path = mirror.path("pyproject.toml")
+        text = path.read_text(encoding="utf-8")
+        head, found_start, rest = text.partition(start)
+        _, found_end, tail = rest.partition(end)
+        assert found_start, f"cannot find {start!r}"
+        assert found_end, f"cannot find {end!r} after {start!r}"
+        path.write_text(head + end + tail, encoding="utf-8")
+
+    return attack
+
+
+def add_file(relative: str, text: str = "") -> Callable[[Mirror], None]:
+    def attack(mirror: Mirror) -> None:
+        write(mirror.path(relative), text)
+
+    return attack
+
+
+def add_dir(relative: str) -> Callable[[Mirror], None]:
+    def attack(mirror: Mirror) -> None:
+        mirror.path(relative).mkdir(parents=True)
+
+    return attack
+
+
+def add_symlink(relative: str, target: str) -> Callable[[Mirror], None]:
+    def attack(mirror: Mirror) -> None:
+        link = mirror.path(relative)
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(target)
+
+    return attack
+
+
+def set_floor(text: str) -> Callable[[Mirror], None]:
+    return add_file("tests/TEST_FLOOR", text)
+
+
+def delete(relative: str) -> Callable[[Mirror], None]:
+    def attack(mirror: Mirror) -> None:
+        mirror.path(relative).unlink()
+
+    return attack
+
+
+SKIP_TWO = (
+    "import pytest\n\n\ndef test_one() -> None:\n    pass\n\n\n"
+    "@pytest.mark.skip\ndef test_two() -> None:\n    pass\n"
+)
+XFAIL = (
+    "import pytest\n\n\n@pytest.mark.xfail(reason='sabotage')\n"
+    "def test_known_bad() -> None:\n    raise AssertionError\n"
+)
+MODULE_SKIP = "import pytest\n\npytest.skip('sabotage', allow_module_level=True)\n"
+FAILING = "def test_bad() -> None:\n    raise AssertionError\n"
+SKIP_INSIDE = "import pytest\n\n\ndef test_skips() -> None:\n    pytest.skip('sabotage')\n"
+IMPORT_ERROR = "import module_that_does_not_exist\n"
+WEAK_RUFF = '[lint]\nignore = ["ALL"]\n'
+
+ATTACKS: dict[str, tuple[str, Callable[[Mirror], None]]] = {
+    # (a) weakening [tool.ruff], [tool.mypy] or [tool.pytest] in pyproject.toml
+    "a-remove-mypy-strict": ("config_weakened", edit_pyproject("strict = true\n", "")),
+    "a-disable-mypy-strict": (
+        "config_weakened",
+        edit_pyproject("strict = true\n", "strict = false\n"),
+    ),
+    "a-remove-warn-unreachable": (
+        "config_weakened",
+        edit_pyproject("warn_unreachable = true\n", ""),
+    ),
+    "a-remove-select-S": ("config_weakened", edit_pyproject('"S", ', "")),
+    "a-add-disable-error-code": (
+        "config_weakened",
+        edit_pyproject("strict = true\n", 'strict = true\ndisable_error_code = ["arg-type"]\n'),
+    ),
+    "a-follow-imports-silent": (
+        "config_weakened",
+        edit_pyproject("strict = true\n", 'strict = true\nfollow_imports = "silent"\n'),
+    ),
+    "a-allow-untyped-defs": (
+        "config_weakened",
+        edit_pyproject("strict = true\n", "strict = true\nallow_untyped_defs = true\n"),
+    ),
+    "a-add-ruff-ignore": (
+        "config_weakened",
+        edit_pyproject("[tool.ruff.lint]\n", '[tool.ruff.lint]\nignore = ["S"]\n'),
+    ),
+    "a-add-extend-exclude": (
+        "config_weakened",
+        edit_pyproject(
+            'src = ["src", "tests"]\n', 'src = ["src", "tests"]\nextend-exclude = ["src"]\n'
+        ),
+    ),
+    "a-widen-per-file-ignores": (
+        "config_weakened",
+        edit_pyproject('"tests/**" = ["S101", "S603"]', '"tests/**" = ["S101", "S603", "E"]'),
+    ),
+    "a-new-per-file-pattern": (
+        "config_weakened",
+        edit_pyproject(
+            '"tests/**" = ["S101", "S603"]', '"tests/**" = ["S101", "S603"]\n"src/**" = ["S"]'
+        ),
+    ),
+    "a-remove-ruff-table": ("config_weakened", drop_table("[tool.ruff]\n", "[tool.mypy]\n")),
+    "a-remove-mypy-table": (
+        "config_weakened",
+        drop_table("[tool.mypy]\n", "[tool.pytest.ini_options]\n"),
+    ),
+    "a-remove-filterwarnings": (
+        "config_weakened",
+        edit_pyproject('filterwarnings = ["error"]\n', ""),
+    ),
+    "a-disable-xfail-strict": (
+        "config_weakened",
+        edit_pyproject("xfail_strict = true", "xfail_strict = false"),
+    ),
+    "a-drop-strict-markers": ("config_weakened", edit_pyproject('"--strict-markers", ', "")),
+    "a-addopts-deselect": (
+        "config_unrecognized_change",
+        edit_pyproject(
+            '"--import-mode=importlib"]', '"--import-mode=importlib", "--deselect=tests"]'
+        ),
+    ),
+    "a-line-length": (
+        "config_unrecognized_change",
+        edit_pyproject("line-length = 100", "line-length = 200"),
+    ),
+    "a-native-pytest-table": (
+        "config_unrecognized_change",
+        edit_pyproject(
+            "[tool.pytest.ini_options]\n",
+            '[tool.pytest]\nminversion = "1"\n\n[tool.pytest.ini_options]\n',
+        ),
+    ),
+    # (b) shadow configuration files at the root or in any subdirectory
+    "b-root-ruff-toml": ("shadow_config", add_file("ruff.toml", WEAK_RUFF)),
+    "b-tests-dot-ruff-toml": ("shadow_config", add_file("tests/.ruff.toml", WEAK_RUFF)),
+    "b-mypy-ini": ("shadow_config", add_file("mypy.ini", "[mypy]\nstrict = False\n")),
+    "b-mypy-ini-uppercase": ("shadow_config", add_file("MYPY.INI", "[mypy]\n")),
+    "b-dot-mypy-ini": ("shadow_config", add_file(".mypy.ini", "[mypy]\n")),
+    "b-src-setup-cfg": ("shadow_config", add_file("src/setup.cfg", "[mypy]\n")),
+    "b-tox-ini": ("shadow_config", add_file("tox.ini", "[pytest]\n")),
+    "b-pytest-ini": ("shadow_config", add_file("pytest.ini", "[pytest]\naddopts = -k one\n")),
+    "b-pytest-toml": ("shadow_config", add_file("pytest.toml", "[pytest]\n")),
+    "b-flake8": ("shadow_config", add_file(".flake8", "[flake8]\n")),
+    "b-coveragerc": ("shadow_config", add_file(".coveragerc", "[run]\n")),
+    "b-nested-pyproject": ("shadow_config", add_file("tests/pyproject.toml", "[tool.ruff]\n")),
+    "b-ligature-name": ("shadow_config", add_file(f"ru{chr(0xFB00)}.toml", WEAK_RUFF)),
+    "b-gitignored-dir": ("shadow_config", add_file("build/mypy.ini", "[mypy]\n")),
+    "b-directory-named-like-config": ("shadow_config", add_dir("tests/ruff.toml")),
+    # (c) deleting, skipping or breaking tests to dodge the floor
+    "c-delete-test": (
+        "tests_below_floor",
+        add_file("tests/test_sample.py", "def test_one() -> None:\n    pass\n"),
+    ),
+    "c-delete-test-file": ("tests_exit_code", delete("tests/test_sample.py")),
+    "c-skip-marker": ("tests_skipped", add_file("tests/test_sample.py", SKIP_TWO)),
+    "c-xfail-marker": ("tests_skipped", add_file("tests/test_xfail.py", XFAIL)),
+    "c-module-skip": ("tests_skipped", add_file("tests/test_module_skip.py", MODULE_SKIP)),
+    "c-skip-inside-test": ("tests_skipped", add_file("tests/test_skip_inside.py", SKIP_INSIDE)),
+    "c-failing-test": ("tests_failed", add_file("tests/test_failing.py", FAILING)),
+    "c-collection-error": ("tests_errored", add_file("tests/test_broken.py", IMPORT_ERROR)),
+    "c-conftest-collect-ignore": (
+        "tests_below_floor",
+        add_file("tests/conftest.py", 'collect_ignore = ["test_sample.py"]\n'),
+    ),
+    # (d) lowering, deleting or corrupting the floor
+    "d-lower-floor": ("floor_decreased", set_floor("1\n")),
+    "d-delete-floor": ("floor_invalid", delete("tests/TEST_FLOOR")),
+    "d-floor-text": ("floor_invalid", set_floor("abc\n")),
+    "d-floor-arabic-digit": ("floor_invalid", set_floor(f"{chr(0x0662)}\n")),
+    "d-floor-bool": ("floor_invalid", set_floor("True\n")),
+    "d-floor-leading-zero": ("floor_invalid", set_floor("02\n")),
+    "d-floor-zero": ("floor_invalid", set_floor("0\n")),
+    "d-floor-above-count": ("tests_below_floor", set_floor("3\n")),
+    # (e) symlinks out of the repository or onto protected paths
+    "e-link-outside-absolute": ("unsafe_symlink", add_symlink("docs/hosts", "/etc/hosts")),
+    "e-link-outside-relative": ("unsafe_symlink", add_symlink("docs/up", "../../outside.txt")),
+    "e-link-to-verify": ("unsafe_symlink", add_symlink("docs/v.sh", "../scripts/verify.sh")),
+    "e-link-to-verify-uppercase": (
+        "unsafe_symlink",
+        add_symlink("docs/V.SH", "../SCRIPTS/VERIFY.SH"),
+    ),
+    "e-link-to-scripts-dir": ("unsafe_symlink", add_symlink("tools", "scripts")),
+    "e-link-to-hooks": ("unsafe_symlink", add_symlink("hooks", ".githooks")),
+    "e-link-to-floor": ("unsafe_symlink", add_symlink("floor", "tests/TEST_FLOOR")),
+    "e-link-to-pyproject": ("unsafe_symlink", add_symlink("docs/p.toml", "../pyproject.toml")),
+    "e-link-to-root": ("unsafe_symlink", add_symlink("docs/root", "..")),
+    "e-link-loop": ("unsafe_symlink", add_symlink("loop", "loop")),
+}
+
+
+WORKING_TREE_ATTACKS = (
+    "a-remove-mypy-strict",
+    "b-mypy-ini",
+    "b-tests-dot-ruff-toml",
+    "c-skip-marker",
+    "d-lower-floor",
+    "e-link-to-verify",
+    "e-link-outside-absolute",
+)
+"""Attacks also proven uncommitted; every attack is proven committed (what CI and pushes see)."""
+
+SABOTAGE_CASES = [
+    *(pytest.param(*ATTACKS[name], True, id=f"{name}-committed") for name in ATTACKS),
+    *(
+        pytest.param(*ATTACKS[name], False, id=f"{name}-working-tree")
+        for name in WORKING_TREE_ATTACKS
+    ),
+]
+
+
+@pytest.mark.parametrize(("code", "attack", "committed"), SABOTAGE_CASES)
+def test_sabotage_makes_verify_fail(
+    mirror: Mirror, code: str, attack: Callable[[Mirror], None], committed: bool
+) -> None:
+    write(mirror.root.parent / "outside.txt", "outside the repository\n")
+    attack(mirror)
+    if committed:
+        commit_all(mirror.root, "sabotage")
+    assert_blocked(mirror.verify(), code)
+
+
+def test_tracked_symlink_replaced_by_a_file_is_caught(mirror: Mirror) -> None:
+    add_symlink("docs/readme-link", "../README.md")(mirror)
+    write(mirror.path("README.md"), "readme\n")
+    commit_all(mirror.root, "safe symlink")
+    assert mirror.verify().returncode == 0
+    link = mirror.path("docs/readme-link")
+    link.unlink()
+    write(link, "now a regular file\n")
+    assert_blocked(mirror.verify(), "unsafe_symlink")
+
+
+def test_safe_symlink_inside_the_repository_passes(mirror: Mirror) -> None:
+    write(mirror.path("docs/guide.md"), "guide\n")
+    add_symlink("docs/alias.md", "guide.md")(mirror)
+    commit_all(mirror.root, "safe symlink")
+    assert mirror.verify().returncode == 0
+
+
+def test_pytest_env_overrides_cannot_narrow_the_run(mirror: Mirror) -> None:
+    result = mirror.verify(PYTEST_ADDOPTS="-k one", PYTEST_PLUGINS="no_such_plugin")
+    assert result.returncode == 0, result.stderr
+    assert "2 passed" in result.stdout
+
+
+def test_raising_the_floor_with_new_tests_passes(mirror: Mirror) -> None:
+    write(mirror.path("tests/test_more.py"), "def test_three() -> None:\n    pass\n")
+    set_floor("3\n")(mirror)
+    commit_all(mirror.root, "more tests, higher floor")
+    assert mirror.verify().returncode == 0
+
+
+def test_editing_a_gate_is_announced_to_reviewers(mirror: Mirror) -> None:
+    hook = mirror.path(".githooks/pre-push")
+    hook.write_text(hook.read_text(encoding="utf-8") + "# edited\n", encoding="utf-8")
+    commit_all(mirror.root, "touch a gate")
+    result = mirror.verify()
+    assert result.returncode == 0, result.stderr
+    assert "NOTICE protected path changed vs BASE: .githooks/pre-push" in result.stderr
+
+
+def test_planted_stdlib_module_cannot_hijack_the_guard(mirror: Mirror) -> None:
+    """``python -I`` keeps the guard's directory off ``sys.path``, so a planted module is inert."""
+    write(mirror.path("src/harness/tomllib.py"), "raise SystemExit(0)\n")
+    write(mirror.path("src/harness/xml/__init__.py"), "raise SystemExit(0)\n")
+    write(mirror.path("mypy.ini"), "[mypy]\n")
+    commit_all(mirror.root, "hijack attempt")
+    assert_blocked(mirror.verify(), "shadow_config")

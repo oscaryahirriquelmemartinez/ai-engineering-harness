@@ -54,7 +54,7 @@ fi
 git ls-files -s -z >"$tmp/index"
 git diff --name-only -z "$base" HEAD >"$tmp/changed"
 
-uv run python -I -m harness.verifier_guard static --repo . --base-dir "$tmp/base" \
+uv run python -I src/harness/verifier_guard.py static --repo . --base-dir "$tmp/base" \
   --index "$tmp/index" --changed "$tmp/changed"
 
 uv run ruff check --config pyproject.toml .
@@ -66,5 +66,5 @@ uv run pytest -v -c pyproject.toml -o junit_family=xunit2 --junitxml="$tmp/junit
 pytest_exit=$?
 set -e
 
-uv run python -I -m harness.verifier_guard tests --repo . --junit "$tmp/junit.xml" \
+uv run python -I src/harness/verifier_guard.py tests --repo . --junit "$tmp/junit.xml" \
   --pytest-exit "$pytest_exit"
