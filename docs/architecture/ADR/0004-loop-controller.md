@@ -23,6 +23,8 @@ controller whose state persists atomically on disk and whose stop conditions are
    network I/O and evaluates trip conditions in a fixed priority order:
    `stop_file` -> `max_iterations` -> `token_budget` -> `wall_time_budget` -> `stagnation` ->
    `no_progress`.
+   `wall_time_budget` is measured from `ledger.created_at`, so elapsed time accumulates across
+   resumptions and a restart never resets the budget (fail-closed).
 4. **Resume precedence:** Ledgers are bound to `(plan_id, plan_hash)`. Completed steps cannot be
    re-dispatched. `reconcile_git_log()` marks steps with verified commits as `COMPLETED`, so
    the persisted ledger plus `git log` always prevail over in-memory recollection.

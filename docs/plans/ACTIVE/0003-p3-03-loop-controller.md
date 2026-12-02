@@ -17,6 +17,23 @@
 5. Level 2 (`EXECUTE_LOCAL`) ceiling: every read, write and execution step is evaluated through
    `harness.policy.evaluate()` with `human_approved=False`.
 
+## Implementation
+
+- `src/harness/loop/state.py`: `PlanBinding`, `StepRecord`, `AttemptRecord`, `LoopLedger`,
+  `save_ledger_atomic()` (`mkstemp` in the target directory, `fsync`, `os.replace`, directory
+  `fsync`; `exclusive=True` refuses to clobber), `load_ledger()` (fails closed on unreadable,
+  non-UTF-8, malformed, `NaN`, duplicate-key, unknown/missing-key or schema-violating input),
+  `decision_from_dict()` (persisted receipts must rebuild a canonical `Decision`) and
+  `SessionLock` (`O_CREAT | O_EXCL`, random token, `verify_held()`, ownership-checked
+  `release()`).
+- `src/harness/loop/breaker.py`: pure `check_circuit_breaker()` and `BREAKER_PRIORITY`.
+- `src/harness/loop/controller.py`: `LoopConfig`, `LoopController` (`initialize`,
+  `prepare_next_iteration`, `run`, `run_single_iteration`), `GitLogReader`, `GitLogCommand`
+  and `parse_git_log_trailers()` for `Loop-Step:` commit trailers.
+- Each iteration's P3-01 receipts (lock, ledger reads and writes, git log, stop file, step
+  actions) are sealed into its `AttemptRecord` by the controller; executors cannot supply
+  their own.
+
 ## Out of Scope
 
 - Agent CLI invocation (P3-05).

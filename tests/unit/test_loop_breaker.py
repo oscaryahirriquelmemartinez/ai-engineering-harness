@@ -1,31 +1,23 @@
-"""Pure-function tests with an injected clock for the P3-03 circuit breaker and controller."""
+"""Pure-function tests with an injected clock for the P3-03 circuit breaker."""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import pytest
 
-from harness.autonomy import AutonomyLevel
 from harness.loop.breaker import (
     BreakerConfig,
     BreakerReason,
-    LoopConfig,
-    LoopController,
     check_circuit_breaker,
 )
 from harness.loop.state import (
     AttemptOutcome,
     AttemptRecord,
     LoopLedger,
-    LoopStatus,
     PlanBinding,
     StepRecord,
-    StepStatus,
-    save_ledger_atomic,
 )
-from harness.policy import Decision
 
 _BASE_TIME = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
 
@@ -192,77 +184,3 @@ def test_breaker_config_rejects_invalid_thresholds() -> None:
         BreakerConfig(max_stagnant_attempts=1)
     with pytest.raises(ValueError, match="max_elapsed_seconds"):
         BreakerConfig(max_elapsed_seconds=-5.0)
-
-
-def test_loop_config_rejects_level_3() -> None:
-    with pytest.raises(ValueError, match="EXECUTE_LOCAL"):
-        LoopConfig(
-            ledger_path=Path("ledger.json"),
-            stop_file_path=Path("stop.md"),
-            lock_path=Path("loop.lock"),
-            granted=AutonomyLevel.EXTERNAL_SIDE_EFFECTS,
-        )
-
-
-def test_controller_runs_iteration_reconciles_git_log_and_respects_stop_file(
-    tmp_path: Path,
-) -> None:
-    clock = _FakeClock(_BASE_TIME)
-    ledger_path = tmp_path / "ledger.json"
-    stop_path = tmp_path / "stop.md"
-    lock_path = tmp_path / "loop.lock"
-    save_ledger_atomic(ledger_path, _make_ledger())
-
-    controller = LoopController(
-        LoopConfig(
-            ledger_path=ledger_path,
-            stop_file_path=stop_path,
-            lock_path=lock_path,
-            breaker=BreakerConfig(max_iterations=5, max_tokens=5_000),
-        ),
-        clock=clock,
-    )
-
-    dispatched: list[str] = []
-
-    def _executor(
-        step: StepRecord,
-        iteration: int,
-        decisions: tuple[Decision, ...],
-    ) -> AttemptRecord:
-        dispatched.append(step.step_id)
-        started = clock.now().isoformat()
-        clock.advance(5.0)
-        return AttemptRecord(
-            iteration=iteration,
-            step_id=step.step_id,
-            started_at=started,
-            finished_at=clock.now().isoformat(),
-            outcome=AttemptOutcome.PASSED,
-            tokens_used=300,
-            head_sha="sha-step-2",
-            state_fingerprint="fp-step-2-ok",
-            policy_decisions=tuple(d.to_dict() for d in decisions),
-            summary="completed step 2",
-        )
-
-    # Reconcile s1 from git log so only s2 is dispatched.
-    result = controller.run_single_iteration(
-        _binding(),
-        _executor,
-        git_completed_commits={"s1": "git-sha-s1"},
-    )
-
-    assert result.should_run
-    assert dispatched == ["s2"]
-    assert result.ledger.status is LoopStatus.COMPLETED
-    assert result.ledger.steps[0].status is StepStatus.COMPLETED
-    assert result.ledger.steps[1].status is StepStatus.COMPLETED
-    assert not lock_path.exists()
-
-    # Stop file halts subsequent runs cleanly.
-    stop_path.write_text("manual stop\n", encoding="utf-8")
-    stopped = controller.prepare_next_iteration(_binding())
-    assert not stopped.should_run
-    assert stopped.breaker_status.reason is BreakerReason.STOP_FILE
-    assert stopped.ledger.status is LoopStatus.STOPPED

@@ -1,6 +1,12 @@
-"""Persistent-state loop controller and pure circuit breaker (P3-03, ADR 0004)."""
+"""Persistent-state loop controller and pure circuit breaker (P3-03, ADR 0004).
+
+- ``harness.loop.state``: versioned JSON ledger, atomic persistence, session lock, resume rules.
+- ``harness.loop.breaker``: pure ``check_circuit_breaker`` with an injected ``Clock``.
+- ``harness.loop.controller``: Level 2 orchestration through ``harness.policy.evaluate``.
+"""
 
 from harness.loop.breaker import (
+    BREAKER_PRIORITY,
     DEFAULT_MAX_ITERATIONS,
     DEFAULT_MAX_NO_PROGRESS_ATTEMPTS,
     DEFAULT_MAX_STAGNANT_ATTEMPTS,
@@ -9,22 +15,34 @@ from harness.loop.breaker import (
     BreakerReason,
     BreakerStatus,
     Clock,
+    SystemClock,
+    check_circuit_breaker,
+)
+from harness.loop.controller import (
+    DEFAULT_STEP_ACTIONS,
+    GIT_LOG_FORMAT,
+    GIT_TIMEOUT_SECONDS,
+    LOOP_STEP_TRAILER,
+    GitLogCommand,
+    GitLogReader,
+    GitRunner,
     IterationPlan,
     LoopConfig,
     LoopController,
+    LoopRunResult,
     StepExecutor,
-    SystemClock,
-    check_circuit_breaker,
-    stop_file_exists,
+    parse_git_log_trailers,
 )
 from harness.loop.state import (
     DEFAULT_STOP_FILENAME,
     LEDGER_SCHEMA_VERSION,
     MAX_LOOP_AUTONOMY,
+    POLICY_RULES,
     AttemptOutcome,
     AttemptRecord,
     LedgerCorruptionError,
     LedgerError,
+    LedgerNotFoundError,
     LoopLedger,
     LoopStatus,
     PlanBinding,
@@ -36,30 +54,42 @@ from harness.loop.state import (
     StepStateError,
     StepStatus,
     authorize_loop_action,
+    decision_from_dict,
     load_ledger,
     save_ledger_atomic,
 )
 
 __all__ = [
+    "BREAKER_PRIORITY",
     "DEFAULT_MAX_ITERATIONS",
     "DEFAULT_MAX_NO_PROGRESS_ATTEMPTS",
     "DEFAULT_MAX_STAGNANT_ATTEMPTS",
     "DEFAULT_MAX_TOKENS",
+    "DEFAULT_STEP_ACTIONS",
     "DEFAULT_STOP_FILENAME",
+    "GIT_LOG_FORMAT",
+    "GIT_TIMEOUT_SECONDS",
     "LEDGER_SCHEMA_VERSION",
+    "LOOP_STEP_TRAILER",
     "MAX_LOOP_AUTONOMY",
+    "POLICY_RULES",
     "AttemptOutcome",
     "AttemptRecord",
     "BreakerConfig",
     "BreakerReason",
     "BreakerStatus",
     "Clock",
+    "GitLogCommand",
+    "GitLogReader",
+    "GitRunner",
     "IterationPlan",
     "LedgerCorruptionError",
     "LedgerError",
+    "LedgerNotFoundError",
     "LoopConfig",
     "LoopController",
     "LoopLedger",
+    "LoopRunResult",
     "LoopStatus",
     "PlanBinding",
     "PlanBindingError",
@@ -73,7 +103,8 @@ __all__ = [
     "SystemClock",
     "authorize_loop_action",
     "check_circuit_breaker",
+    "decision_from_dict",
     "load_ledger",
+    "parse_git_log_trailers",
     "save_ledger_atomic",
-    "stop_file_exists",
 ]
