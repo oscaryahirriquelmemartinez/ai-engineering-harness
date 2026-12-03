@@ -11,11 +11,14 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 PRE_PUSH = REPO_ROOT / ".githooks" / "pre-push"
 ZERO_SHA = "0" * 40
 BLOCKED_EXIT_CODE = 1
-ISOLATED_GIT_ENV = {
-    **os.environ,
-    "GIT_CONFIG_GLOBAL": os.devnull,
-    "GIT_CONFIG_NOSYSTEM": "1",
-}
+
+
+def _isolated_git_env() -> dict[str, str]:
+    return {
+        **{key: value for key, value in os.environ.items() if not key.startswith("GIT_")},
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+    }
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -35,7 +38,7 @@ def _git(repo: Path, *args: str) -> str:
         check=True,
         capture_output=True,
         text=True,
-        env=ISOLATED_GIT_ENV,
+        env=_isolated_git_env(),
     )
     return result.stdout.strip()
 
@@ -48,7 +51,7 @@ def _run_pre_push(repo: Path, stdin: str) -> subprocess.CompletedProcess[str]:
         capture_output=True,
         text=True,
         check=False,
-        env=ISOLATED_GIT_ENV,
+        env=_isolated_git_env(),
     )
 
 
@@ -156,3 +159,73 @@ def test_hook_and_policy_coexist_on_shared_scenarios(
     hook = _run_pre_push(repo, stdin_template.format(head=head, zero=ZERO_SHA))
     decision = evaluate(action, AutonomyLevel.EXTERNAL_SIDE_EFFECTS, human_approved=True)
     assert (hook.returncode, decision.verdict) == (hook_exit, verdict)
+
+
+def test_isolated_git_env_strips_ambient_git_vars(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GIT_DIR", "/nonexistent/git-dir")
+    monkeypatch.setenv("GIT_WORK_TREE", "/nonexistent/work-tree")
+    env = _isolated_git_env()
+    assert "GIT_DIR" not in env
+    assert "GIT_WORK_TREE" not in env
+    assert env["GIT_CONFIG_GLOBAL"] == os.devnull
+    assert env["GIT_CONFIG_NOSYSTEM"] == "1"
+
+
+def test_pre_push_from_worktree_strips_git_local_env_vars(tmp_path: Path) -> None:
+    """A real git push from a linked worktree must not leak GIT_DIR into verify.sh."""
+    git = shutil.which("git")
+    assert git is not None, "git must be installed to test hooks"
+
+    remote = tmp_path / "remote.git"
+    remote.mkdir()
+    _git(remote, "init", "--quiet", "--bare")
+
+    main_repo = tmp_path / "main-repo"
+    main_repo.mkdir()
+    _git(main_repo, "init", "--quiet", "--initial-branch=main")
+    _git(main_repo, "commit", "--quiet", "--allow-empty", "--message=init")
+    _git(main_repo, "remote", "add", "origin", str(remote))
+    _git(main_repo, "push", "--quiet", "-u", "origin", "main")
+    _git(main_repo, "config", "core.hooksPath", str(PRE_PUSH.parent))
+
+    worktree = tmp_path / "worktree"
+    _git(main_repo, "worktree", "add", "--quiet", "-b", "work", str(worktree))
+
+    verify_stub = worktree / "scripts" / "verify.sh"
+    verify_stub.parent.mkdir(parents=True)
+    verify_stub.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        ': > "$DUMP_FILE"\n'
+        "for var in GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX; do\n"
+        '  if [[ -n "${!var+set}" ]]; then\n'
+        '    echo "$var=${!var}" >> "$DUMP_FILE"\n'
+        "  fi\n"
+        "done\n"
+        'git init --quiet --bare "$SCRATCH_DIR"\n',
+        encoding="utf-8",
+    )
+    verify_stub.chmod(0o755)
+    _git(worktree, "add", "scripts/verify.sh")
+    _git(worktree, "commit", "--quiet", "--message=add stub verify")
+
+    env_dump = tmp_path / "leaked_vars.txt"
+    scratch = tmp_path / "scratch"
+    push = subprocess.run(
+        [git, "-C", str(worktree), "push", "origin", "work"],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={
+            **_isolated_git_env(),
+            "DUMP_FILE": str(env_dump),
+            "SCRATCH_DIR": str(scratch),
+        },
+    )
+
+    assert push.returncode == 0, push.stderr
+    assert "pre-push: running ./scripts/verify.sh on" in push.stderr
+    assert env_dump.read_text(encoding="utf-8") == ""
+    assert _git(main_repo, "config", "--bool", "core.bare") == "false"
+    assert _git(main_repo, "branch", "--show-current") == "main"
+    assert _git(scratch, "config", "--bool", "core.bare") == "true"

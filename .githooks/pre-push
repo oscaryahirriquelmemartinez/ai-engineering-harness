@@ -35,5 +35,13 @@ if [[ -n "$(git status --porcelain)" ]]; then
   exit 1
 fi
 
+repo_root="$(git rev-parse --show-toplevel)"
+local_git_vars="$(git rev-parse --local-env-vars)"
+while IFS= read -r git_var || [[ -n "$git_var" ]]; do
+  if [[ -n "$git_var" ]]; then
+    unset "$git_var"
+  fi
+done <<< "$local_git_vars"
+
 echo "pre-push: running ./scripts/verify.sh on ${head_sha}" >&2
-"$(git rev-parse --show-toplevel)/scripts/verify.sh"
+"${repo_root}/scripts/verify.sh"
