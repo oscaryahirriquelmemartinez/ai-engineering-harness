@@ -95,6 +95,31 @@ cannot inject HTML or `@`-mentions. Redaction is pattern-based: a token in an un
 with no secret-like name next to it, is not caught. Writing to a gate path is denied by
 `harness.path_gate` after symlinks are resolved.
 
+## Skill and manifest contract (P3-07)
+
+The skill and manifest contract ([ADR 0008](../architecture/ADR/0008-skill-manifest-contract.md))
+judges a skills directory without executing anything in it. It blocks, as critical
+findings: frontmatter that YAML could read differently (duplicate keys, anchors, aliases,
+tags, ambiguous scalars), names and sizes outside the limits, files outside the layout,
+links that leave the skill, symlinks, special files and shadow files, literal secrets,
+dangerous execution (piping a download into a shell, bypass flags, `--no-verify`, forced
+pushes, recursive deletes), dynamic code execution, crypto mining, hidden or bidirectional
+Unicode, and manifest sources that are not pinned by a full commit SHA over `https`.
+Findings never contain the text they matched. Suspicious network use and likely
+exfiltration are warnings.
+
+This is not yet a gate: `scripts/verify.sh` does not run it, and adding it needs verifier
+guard approval together with the first skill.
+
+Residual risks:
+
+- The scanner is a regular-expression heuristic. Obfuscation evades it and prose can trip
+  it, so it complements review and does not replace it.
+- Reading a path is not atomic: a parent directory swapped during validation is a
+  time-of-check to time-of-use gap that `O_NOFOLLOW` does not close.
+- The validator is not a sandbox. A clean report means the tree has the contract's shape,
+  not that following the skill is safe.
+
 ## Protection of `main`
 
 ### Platform limitation

@@ -5,7 +5,8 @@
 The harness has no runtime services yet. Its architecture is the development system itself:
 how code is installed, checked and documented so that later phases inherit the same
 guarantees. Phase 3 adds pure library components, starting with policy as code (P3-01)
-and the verifier integrity guard (P3-02).
+and the verifier integrity guard (P3-02), and including the skill and manifest contract
+(P3-07).
 
 ```
 Developer / Agent
@@ -34,6 +35,7 @@ GitHub Actions (ci.yml, SHA-pinned, contents: read; trusted guard copy from main
 | `src/harness/path_gate.py` | `evaluate_path_edit()`: protected gate paths are `TAMPER_WITH_VERIFICATION_GATES` |
 | `src/harness/loop/` | Level 2 loop controller with persistent ledger and pure circuit breaker ([ADR 0004](ADR/0004-loop-controller.md)) |
 | `src/harness/evidence/` | Deterministic, redacted, schema-validated evidence package per change ([ADR 0005](ADR/0005-evidence-package.md)) |
+| `src/harness/skills/` | Pure, stdlib-only skill and manifest contract: strict frontmatter parser, layout and budget checks, content scanner, manifest validator; `__init__.py` is the only I/O ([ADR 0008](ADR/0008-skill-manifest-contract.md)) |
 | `tests/TEST_FLOOR` | Committed minimum number of passing tests; may only rise |
 | `tests/unit/` | Unit tests for the package |
 | `scripts/verify.sh` | Single quality-gate entry point |
@@ -113,6 +115,29 @@ python -m harness.evidence --base <ref>         (Level 2; every step through P3-
 - `markdown.py`: deterministic pull request summary; untrusted text stays in code spans.
 - `collect.py`: the only I/O; reuses `run_git`, `authorize_loop_action`, `load_ledger` and
   `evaluate_path_edit` ([ADR 0005](ADR/0005-evidence-package.md)).
+
+## Skill and manifest contract (P3-07)
+
+```
+python -m harness.skills <root>        (Level 2; reads only, never follows symlinks)
+  lstat root ──> snapshot_tree (os.scandir, no symlink follow, entry cap)
+      ├─ check_tree_integrity   symlink, special file, shadow manifest
+      ├─ check_tree_layout      names, depth, file count, SKILL.md, sizes, shadow SKILL.md
+      └─ per regular file: open O_NOFOLLOW + fstat, strict UTF-8, no NUL
+           ├─ SKILL.md: check_skill_md (strict parser + schema + budgets)
+           │            + check_references + scan_text
+           ├─ other files: scan_text
+           └─ root manifest.json: check_manifest (+ find_secrets)
+  ──> Report (sorted, deduplicated findings)  ──> exit 0 / 1
+```
+
+- `model.py`, `frontmatter.py`, `scanner.py` and `manifest.py` perform no I/O; the same text
+  always gives the same findings. `__init__.py` is the only module that touches the
+  filesystem, and `validate_skills_tree` never raises.
+- Every finding has a `Code`, and its severity comes from the code: critical findings
+  block, warnings are reported (ADR 0008).
+- The validator is not wired into `scripts/verify.sh` yet; that follow-up needs verifier
+  guard approval.
 
 ## Verifier integrity (P3-02)
 
