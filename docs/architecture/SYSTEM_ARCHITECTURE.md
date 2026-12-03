@@ -32,6 +32,8 @@ GitHub Actions (ci.yml, SHA-pinned, contents: read; trusted guard copy from main
 | `src/harness/policy.py` | Pure, fail-closed `evaluate()` returning `Decision` receipts ([ADR 0002](ADR/0002-policy-as-code.md)) |
 | `src/harness/verifier_guard.py` | Stdlib-only guard run under `python -I -S`: anti-weakening, pinned `[build-system]`/`[tool.*]`, `uv.lock` toolchain, shadow configs, start-up hooks, symlinks, file-wide suppressions, JUnit and floor checks ([ADR 0003](ADR/0003-verifier-integrity-guard.md)) |
 | `src/harness/path_gate.py` | `evaluate_path_edit()`: protected gate paths are `TAMPER_WITH_VERIFICATION_GATES` |
+| `src/harness/loop/` | Level 2 loop controller with persistent ledger and pure circuit breaker ([ADR 0004](ADR/0004-loop-controller.md)) |
+| `src/harness/evidence/` | Deterministic, redacted, schema-validated evidence package per change ([ADR 0005](ADR/0005-evidence-package.md)) |
 | `tests/TEST_FLOOR` | Committed minimum number of passing tests; may only rise |
 | `tests/unit/` | Unit tests for the package |
 | `scripts/verify.sh` | Single quality-gate entry point |
@@ -90,6 +92,27 @@ LoopController.run()  (SessionLock held for the whole run, ADR 0004)
 - `controller.py`: `LoopConfig` rejects any level above `EXECUTE_LOCAL` and any step action
   not allowed at that level; each `AttemptRecord` seals the P3-01 receipts of its iteration,
   exported through `LoopLedger.to_dict()` for P3-04.
+
+## Evidence package (P3-04)
+
+```
+python -m harness.evidence --base <ref>         (Level 2; every step through P3-01)
+  git: rev-parse BASE, HEAD ──> BASE ancestor of HEAD ──> path gate on both output files
+  load_ledger (P3-03) ──> verify.sh at checked-out HEAD (VERIFY_BASE_REF=BASE)
+  ──> log, diff --numstat ──> EvidenceInputs
+  ──> assemble: redact every string ──> truncate output ──> derive missing evidence
+  ──> EvidencePackage (schema + no leaks + P3-01/P3-03 parsers + invariants; digest)
+  ──> evidence/<base7>..<head7>.json + .md  (mkstemp + fsync + os.replace)
+```
+
+- `schema.py`: `evidence.schema.json` (Draft 2020-12) and a stdlib validator for exactly the
+  keywords it uses; unknown keywords fail closed.
+- `redaction.py`: ordered, idempotent rules; only per-kind counts are kept.
+- `package.py`: `EvidencePackage` is valid by construction; `missing_evidence` must equal the
+  derived list; `package_digest` is computed, never stored.
+- `markdown.py`: deterministic pull request summary; untrusted text stays in code spans.
+- `collect.py`: the only I/O; reuses `run_git`, `authorize_loop_action`, `load_ledger` and
+  `evaluate_path_edit` ([ADR 0005](ADR/0005-evidence-package.md)).
 
 ## Verifier integrity (P3-02)
 

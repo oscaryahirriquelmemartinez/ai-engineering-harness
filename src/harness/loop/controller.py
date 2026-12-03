@@ -73,7 +73,9 @@ __all__ = [
     "LoopController",
     "LoopRunResult",
     "StepExecutor",
+    "is_safe_revision",
     "parse_git_log_trailers",
+    "run_git",
 ]
 
 DEFAULT_STEP_ACTIONS: Final[tuple[Action, ...]] = (
@@ -163,6 +165,16 @@ def _run_git(arguments: Sequence[str], *, timeout: float = GIT_TIMEOUT_SECONDS) 
             f"git could not be executed ({type(exc).__name__}, errno={exc.errno})"
         ) from None
     return completed.stdout
+
+
+def run_git(arguments: Sequence[str], *, timeout: float = GIT_TIMEOUT_SECONDS) -> str:
+    """Public entry to the bounded, non-interactive, non-leaking ``git`` runner (P3-04)."""
+    return _run_git(arguments, timeout=timeout)
+
+
+def is_safe_revision(revision: str) -> bool:
+    """Whether ``revision`` cannot be read as an option and holds no whitespace or controls."""
+    return _is_safe_revision(revision)
 
 
 def _is_safe_revision(revision: str) -> bool:

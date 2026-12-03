@@ -1,0 +1,237 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:evidence-package:1",
+  "title": "Evidence package (P3-04)",
+  "description": "Deterministic, redacted evidence bundle for one change between BASE and HEAD. Structural contract only: harness.evidence.EvidencePackage.from_dict also enforces the semantic invariants (canonical P3-01 receipts, valid P3-03 ledger, derived totals, derived missing evidence, digest).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "base_sha",
+    "head_sha",
+    "commits",
+    "diff_stat",
+    "verify",
+    "policy_decisions",
+    "ledger",
+    "reviews",
+    "missing_evidence",
+    "redactions",
+    "package_digest"
+  ],
+  "properties": {
+    "schema_version": {"const": "1"},
+    "base_sha": {"$ref": "#/$defs/sha"},
+    "head_sha": {"$ref": "#/$defs/sha"},
+    "commits": {"type": "array", "items": {"$ref": "#/$defs/commit"}},
+    "diff_stat": {"$ref": "#/$defs/diff_stat"},
+    "verify": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/verify"}]},
+    "policy_decisions": {"type": "array", "items": {"$ref": "#/$defs/decision"}},
+    "ledger": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/ledger"}]},
+    "reviews": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {"$ref": "#/$defs/review"}
+    },
+    "missing_evidence": {"type": "array", "items": {"$ref": "#/$defs/missing"}},
+    "redactions": {"$ref": "#/$defs/redactions"},
+    "package_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+  },
+  "$defs": {
+    "sha": {"type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"},
+    "text": {"type": "string", "minLength": 1},
+    "count": {"type": "integer", "minimum": 0},
+    "commit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sha", "subject"],
+      "properties": {
+        "sha": {"$ref": "#/$defs/sha"},
+        "subject": {"type": "string"}
+      }
+    },
+    "file_change": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "added", "deleted"],
+      "properties": {
+        "path": {"$ref": "#/$defs/text"},
+        "added": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/count"}]},
+        "deleted": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/count"}]}
+      }
+    },
+    "diff_stat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["files", "files_changed", "insertions", "deletions"],
+      "properties": {
+        "files": {"type": "array", "items": {"$ref": "#/$defs/file_change"}},
+        "files_changed": {"$ref": "#/$defs/count"},
+        "insertions": {"$ref": "#/$defs/count"},
+        "deletions": {"$ref": "#/$defs/count"}
+      }
+    },
+    "verify": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "command",
+        "exit_code",
+        "passed",
+        "interpreter",
+        "head_sha",
+        "worktree_clean",
+        "output",
+        "output_truncated",
+        "omitted_chars"
+      ],
+      "properties": {
+        "command": {"const": "scripts/verify.sh"},
+        "exit_code": {"type": "integer"},
+        "passed": {"type": "boolean"},
+        "interpreter": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/text"}]},
+        "head_sha": {"$ref": "#/$defs/sha"},
+        "worktree_clean": {"type": "boolean"},
+        "output": {"type": "string"},
+        "output_truncated": {"type": "boolean"},
+        "omitted_chars": {"$ref": "#/$defs/count"}
+      }
+    },
+    "decision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action",
+        "verdict",
+        "granted",
+        "granted_level",
+        "required",
+        "required_level",
+        "human_approved",
+        "rule",
+        "reason",
+        "missing_requirements",
+        "policy_version",
+        "schema_version"
+      ],
+      "properties": {
+        "action": {"type": ["string", "null"]},
+        "verdict": {"enum": ["allow", "require_approval", "deny"]},
+        "granted": {"type": ["string", "null"]},
+        "granted_level": {"type": ["integer", "null"]},
+        "required": {"type": ["string", "null"]},
+        "required_level": {"type": ["integer", "null"]},
+        "human_approved": {"type": "boolean"},
+        "rule": {
+          "enum": ["forbidden", "ceiling", "approval", "allow", "invalid_input", "internal_error"]
+        },
+        "reason": {"$ref": "#/$defs/text"},
+        "missing_requirements": {"type": "array", "items": {"$ref": "#/$defs/text"}},
+        "policy_version": {"$ref": "#/$defs/text"},
+        "schema_version": {"$ref": "#/$defs/text"}
+      }
+    },
+    "ledger": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "binding",
+        "status",
+        "created_at",
+        "updated_at",
+        "steps",
+        "attempts"
+      ],
+      "properties": {
+        "schema_version": {"const": "1"},
+        "binding": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["plan_id", "plan_hash"],
+          "properties": {
+            "plan_id": {"$ref": "#/$defs/text"},
+            "plan_hash": {"$ref": "#/$defs/text"}
+          }
+        },
+        "status": {"enum": ["running", "completed", "stopped", "halted"]},
+        "created_at": {"$ref": "#/$defs/text"},
+        "updated_at": {"$ref": "#/$defs/text"},
+        "steps": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/step"}},
+        "attempts": {"type": "array", "items": {"$ref": "#/$defs/attempt"}}
+      }
+    },
+    "step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["step_id", "status", "completed_commit", "attempts"],
+      "properties": {
+        "step_id": {"$ref": "#/$defs/text"},
+        "status": {"enum": ["pending", "in_progress", "completed", "failed"]},
+        "completed_commit": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/text"}]},
+        "attempts": {"$ref": "#/$defs/count"}
+      }
+    },
+    "attempt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "iteration",
+        "step_id",
+        "started_at",
+        "finished_at",
+        "outcome",
+        "tokens_used",
+        "head_sha",
+        "state_fingerprint",
+        "policy_decisions",
+        "summary"
+      ],
+      "properties": {
+        "iteration": {"type": "integer", "minimum": 1},
+        "step_id": {"$ref": "#/$defs/text"},
+        "started_at": {"$ref": "#/$defs/text"},
+        "finished_at": {"$ref": "#/$defs/text"},
+        "outcome": {"enum": ["passed", "failed", "blocked"]},
+        "tokens_used": {"$ref": "#/$defs/count"},
+        "head_sha": {"$ref": "#/$defs/text"},
+        "state_fingerprint": {"$ref": "#/$defs/text"},
+        "policy_decisions": {"type": "array", "items": {"$ref": "#/$defs/decision"}},
+        "summary": {"type": "string"}
+      }
+    },
+    "review": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["slot", "verdict", "reviewer", "findings", "cannot_verify"],
+      "properties": {
+        "slot": {"enum": ["spec_compliance", "quality"]},
+        "verdict": {"enum": [null, "pass", "fail", "not_evaluable"]},
+        "reviewer": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/text"}]},
+        "findings": {"type": "array", "items": {"$ref": "#/$defs/text"}},
+        "cannot_verify": {"type": "array", "items": {"$ref": "#/$defs/text"}}
+      }
+    },
+    "missing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["item", "reason"],
+      "properties": {
+        "item": {"$ref": "#/$defs/text"},
+        "reason": {"$ref": "#/$defs/text"}
+      }
+    },
+    "redactions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["secret", "email", "path", "traceback"],
+      "properties": {
+        "secret": {"$ref": "#/$defs/count"},
+        "email": {"$ref": "#/$defs/count"},
+        "path": {"$ref": "#/$defs/count"},
+        "traceback": {"$ref": "#/$defs/count"}
+      }
+    }
+  }
+}

@@ -81,6 +81,20 @@ Residual risks:
 - `VERIFY_BASE_REF` is chosen by whoever runs `verify.sh` locally. CI sets it itself, and
   any value must be an ancestor of `HEAD`.
 
+## Evidence redaction (P3-04)
+
+Evidence packages ([ADR 0005](../architecture/ADR/0005-evidence-package.md)) are meant to be
+pasted into pull requests, so every string is redacted before the package is validated,
+digested or written. The redaction rules cover Python tracebacks (reduced to a frame count
+and the exception line), the repository root (`<repo>`), private keys, known token formats,
+JWTs, `Bearer`/`Basic` credentials, URL userinfo, secret-like `key=value` assignments,
+e-mail addresses, temporary directories and home directories. A package that still matches
+any rule cannot be constructed or parsed. Commits are recorded without author identity. The
+Markdown summary shows untrusted text only inside code spans or fences, so commit subjects
+cannot inject HTML or `@`-mentions. Redaction is pattern-based: a token in an unknown format,
+with no secret-like name next to it, is not caught. Writing to a gate path is denied by
+`harness.path_gate` after symlinks are resolved.
+
 ## Protection of `main`
 
 ### Platform limitation

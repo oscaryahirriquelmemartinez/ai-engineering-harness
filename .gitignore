@@ -17,3 +17,6 @@ dist/
 
 # OS
 .DS_Store
+
+# Generated evidence packages (P3-04)
+/evidence/
