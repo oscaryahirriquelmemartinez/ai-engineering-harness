@@ -63,10 +63,33 @@ Action ──> required_level() ──> evaluate(action, granted, human_approved
   and `schema_version`, with a JSON-safe `to_dict()`.
 - `actions.py` and `policy.py` perform no I/O and read no clock or randomness, so the same
   inputs always give equal receipts.
-- There is no runtime consumer yet. P3-03 (loop controller) and P3-05 (agent CLI adapter)
-  will call `evaluate()` before every action.
+- `harness.loop` (P3-03) is the first runtime consumer: it calls `evaluate()` at Level 2,
+  without approval, before every read, write and dispatch. P3-05 (agent CLI adapter) will
+  follow.
 - `.githooks/pre-push` enforces the `main` rules independently in Bash. Tests keep the two in
   parity (ADR 0002).
+
+## Loop controller (P3-03)
+
+```
+LoopController.run()  (SessionLock held for the whole run, ADR 0004)
+  load_ledger ──> reconcile_git_log ──> stop file ──> check_circuit_breaker (pure, Clock)
+      │               │ persist                            │
+      │               v                                    v
+      │        COMPLETED steps never revert    stop_file > max_iterations > token_budget
+      │                                        > wall_time_budget > stagnation > no_progress
+      v
+  evaluate(step actions) ──> mark IN_PROGRESS (persist) ──> StepExecutor
+      ──> verify on-disk ledger unchanged ──> record AttemptRecord + receipts (persist)
+```
+
+- `state.py`: versioned JSON ledger bound to `(plan_id, plan_hash)`; frozen dataclasses with
+  exact-key, exact-type validation; `mkstemp` + `fsync` + `os.replace` (+ directory `fsync`);
+  `O_CREAT | O_EXCL` lockfile with a random token that `verify_held()`/`release()` check.
+- `breaker.py`: `check_circuit_breaker()` performs no I/O; time comes from an injected `Clock`.
+- `controller.py`: `LoopConfig` rejects any level above `EXECUTE_LOCAL` and any step action
+  not allowed at that level; each `AttemptRecord` seals the P3-01 receipts of its iteration,
+  exported through `LoopLedger.to_dict()` for P3-04.
 
 ## Verifier integrity (P3-02)
 
