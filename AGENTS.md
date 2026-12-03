@@ -10,9 +10,9 @@ item per branch. Roadmap: `docs/product/PRD.md`.
 
 ## Layout
 
-- `src/harness/` - typed package: `autonomy.py` (levels), `actions.py` (catalog),
-  `policy.py` (fail-closed `evaluate()`; ask it before acting, ADR 0002),
-  `path_gate.py` + `verifier_guard.py` (P3-02 integrity guard, ADR 0003)
+- `src/harness/` - typed package: `autonomy.py` (levels), `actions.py` (catalog), `policy.py`
+  (fail-closed `evaluate()`; ask it before acting, ADR 0002), `path_gate.py` + `verifier_guard.py`
+  (P3-02 guard, ADR 0003), `loop/` (P3-03, ADR 0004), `evidence/` (P3-04, ADR 0005)
 - `tests/unit/` - unit tests (pytest, `--import-mode=importlib`)
 - `scripts/verify.sh` - the only supported way to run quality gates; `tests/TEST_FLOOR` only rises
 - `scripts/install-hooks.sh` - enables versioned hooks (`core.hooksPath=.githooks`)

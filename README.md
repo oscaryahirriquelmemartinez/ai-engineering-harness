@@ -18,6 +18,10 @@ uv sync --locked            # create .venv from uv.lock
 ./scripts/verify.sh         # run every quality gate
 ```
 
+To attach evidence to a pull request, run `uv run python -m harness.evidence --base origin/main`
+and paste `evidence/<base7>..<head7>.md` into the PR body (see
+[ADR 0005](docs/architecture/ADR/0005-evidence-package.md)).
+
 Changes reach `main` only through pull requests; see
 [docs/engineering/SECURITY.md](docs/engineering/SECURITY.md#protection-of-main).
 
@@ -25,7 +29,7 @@ Changes reach `main` only through pull requests; see
 
 | Path | Purpose |
 |---|---|
-| `src/harness/` | Typed Python package: autonomy levels, `Action` catalog, fail-closed `evaluate()` policy, path gate and verifier integrity guard |
+| `src/harness/` | Typed Python package: autonomy levels, `Action` catalog, fail-closed `evaluate()` policy, path gate, verifier integrity guard, loop controller and evidence package |
 | `tests/TEST_FLOOR` | Minimum number of passing tests; may only rise |
 | `tests/unit/` | Fast, isolated unit tests |
 | `scripts/verify.sh` | Single entry point for all quality gates (local and CI) |

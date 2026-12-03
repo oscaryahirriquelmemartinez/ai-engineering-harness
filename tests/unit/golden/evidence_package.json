@@ -1,0 +1,192 @@
+{
+  "base_sha": "1111111111111111111111111111111111111111",
+  "commits": [
+    {
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "subject": "Add evidence package (P3-04)"
+    },
+    {
+      "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "subject": "Fix | pipes, `ticks` and @mention <b>html</b>"
+    }
+  ],
+  "diff_stat": {
+    "deletions": 1,
+    "files": [
+      {
+        "added": 3,
+        "deleted": 1,
+        "path": "README.md"
+      },
+      {
+        "added": null,
+        "deleted": null,
+        "path": "docs/img/diagram.png"
+      },
+      {
+        "added": 400,
+        "deleted": 0,
+        "path": "src/harness/evidence/package.py"
+      }
+    ],
+    "files_changed": 3,
+    "insertions": 403
+  },
+  "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "ledger": {
+    "attempts": [
+      {
+        "finished_at": "2026-12-02T10:05:00+00:00",
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "iteration": 1,
+        "outcome": "passed",
+        "policy_decisions": [
+          {
+            "action": "read_repository",
+            "granted": "EXECUTE_LOCAL",
+            "granted_level": 2,
+            "human_approved": false,
+            "missing_requirements": [],
+            "policy_version": "1.0.0",
+            "reason": "read_repository is within granted level EXECUTE_LOCAL",
+            "required": "READ_ONLY",
+            "required_level": 0,
+            "rule": "allow",
+            "schema_version": "1",
+            "verdict": "allow"
+          },
+          {
+            "action": "edit_files",
+            "granted": "EXECUTE_LOCAL",
+            "granted_level": 2,
+            "human_approved": false,
+            "missing_requirements": [],
+            "policy_version": "1.0.0",
+            "reason": "edit_files is within granted level EXECUTE_LOCAL",
+            "required": "EXECUTE_LOCAL",
+            "required_level": 2,
+            "rule": "allow",
+            "schema_version": "1",
+            "verdict": "allow"
+          }
+        ],
+        "started_at": "2026-12-02T10:00:00+00:00",
+        "state_fingerprint": "fp-1",
+        "step_id": "collect",
+        "summary": "collected; owner [REDACTED:email]; log at <repo>/out.log",
+        "tokens_used": 1200
+      }
+    ],
+    "binding": {
+      "plan_hash": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "plan_id": "0004-p3-04-evidence-package"
+    },
+    "created_at": "2026-12-02T10:00:00+00:00",
+    "schema_version": "1",
+    "status": "running",
+    "steps": [
+      {
+        "attempts": 1,
+        "completed_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "status": "completed",
+        "step_id": "collect"
+      },
+      {
+        "attempts": 0,
+        "completed_commit": null,
+        "status": "pending",
+        "step_id": "render"
+      }
+    ],
+    "updated_at": "2026-12-02T10:05:00+00:00"
+  },
+  "missing_evidence": [
+    {
+      "item": "reviews.quality",
+      "reason": "reviewer verdict pending"
+    },
+    {
+      "item": "reviews.spec_compliance",
+      "reason": "reviewer verdict pending"
+    }
+  ],
+  "package_digest": "sha256:2083602ca1c0089c87e9b071c30eeed7c4990fac7d6e27034abe0f983d9560dd",
+  "policy_decisions": [
+    {
+      "action": "read_repository",
+      "granted": "EXECUTE_LOCAL",
+      "granted_level": 2,
+      "human_approved": false,
+      "missing_requirements": [],
+      "policy_version": "1.0.0",
+      "reason": "read_repository is within granted level EXECUTE_LOCAL",
+      "required": "READ_ONLY",
+      "required_level": 0,
+      "rule": "allow",
+      "schema_version": "1",
+      "verdict": "allow"
+    },
+    {
+      "action": "edit_files",
+      "granted": "EXECUTE_LOCAL",
+      "granted_level": 2,
+      "human_approved": false,
+      "missing_requirements": [],
+      "policy_version": "1.0.0",
+      "reason": "edit_files is within granted level EXECUTE_LOCAL",
+      "required": "EXECUTE_LOCAL",
+      "required_level": 2,
+      "rule": "allow",
+      "schema_version": "1",
+      "verdict": "allow"
+    },
+    {
+      "action": "run_local_tooling",
+      "granted": "EXECUTE_LOCAL",
+      "granted_level": 2,
+      "human_approved": false,
+      "missing_requirements": [],
+      "policy_version": "1.0.0",
+      "reason": "run_local_tooling is within granted level EXECUTE_LOCAL",
+      "required": "EXECUTE_LOCAL",
+      "required_level": 2,
+      "rule": "allow",
+      "schema_version": "1",
+      "verdict": "allow"
+    }
+  ],
+  "redactions": {
+    "email": 1,
+    "path": 2,
+    "secret": 1,
+    "traceback": 1
+  },
+  "reviews": [
+    {
+      "cannot_verify": [],
+      "findings": [],
+      "reviewer": null,
+      "slot": "spec_compliance",
+      "verdict": null
+    },
+    {
+      "cannot_verify": [],
+      "findings": [],
+      "reviewer": null,
+      "slot": "quality",
+      "verdict": null
+    }
+  ],
+  "schema_version": "1",
+  "verify": {
+    "command": "scripts/verify.sh",
+    "exit_code": 0,
+    "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "interpreter": "Python 3.12.16",
+    "omitted_chars": 0,
+    "output": "Interpreter: Python 3.12.16\nVerifier BASE: 1111111111111111111111111111111111111111\nAll checks passed!\nexport GITHUB_TOKEN=[REDACTED:secret]\n[traceback redacted: 1 frame(s)]\nRuntimeError: boom\n<tmp> written\ntests/unit/test_x.py::test_pipe_|_and_`tick` PASSED\n1590 passed in 12.34s",
+    "output_truncated": false,
+    "passed": true,
+    "worktree_clean": true
+  }
+}
