@@ -55,6 +55,8 @@ _TOKEN_FORMATS: Final[tuple[re.Pattern[str], ...]] = tuple(
         r"\bgithub_pat_[A-Za-z0-9_]{30,}",
         r"\bglpat-[A-Za-z0-9_-]{20,}",
         r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}",
+        r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}",
+        r"\bhf_[A-Za-z0-9]{20,}",
         r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",
         r"\bxox[abprs]-[A-Za-z0-9-]{10,}",
         r"\bAIza[0-9A-Za-z_-]{35}",
@@ -64,18 +66,34 @@ _TOKEN_FORMATS: Final[tuple[re.Pattern[str], ...]] = tuple(
     )
 )
 _AUTH_HEADER: Final[re.Pattern[str]] = re.compile(
-    r"(?i)\b(bearer|basic)(\s+)(?!\[REDACTED)[A-Za-z0-9._~+/=-]{12,}"
+    r"(?i)(?:"
+    r"\b(?P<scheme1>bearer|basic)(?P<ws1>\s+)(?!\[REDACTED)[A-Za-z0-9._~+/=-]{12,}"
+    r"|\b(?P<scheme2>authorization\s*:\s*(?:token|apikey))(?P<ws2>\s+)(?!\[REDACTED)[A-Za-z0-9._~+/=-]{12,}"
+    r"|\b(?P<scheme3>token|apikey)(?P<ws3>\s+)(?!\[REDACTED)(?=[A-Za-z0-9._~+/=-]*[0-9._~+/=-])[A-Za-z0-9._~+/=-]{12,}"
+    r")"
 )
 _URL_USERINFO: Final[re.Pattern[str]] = re.compile(
     r"(?i)\b([a-z][a-z0-9+.-]*://)(?!\[REDACTED)[^/\s:@]+:[^/\s@]+@"
 )
-_SECRET_ASSIGNMENT: Final[re.Pattern[str]] = re.compile(
-    r"(?i)(?<![A-Za-z0-9])"
-    r"([A-Za-z0-9_.-]*(?:api[_-]?key|secret|token|passw(?:or)?d|pwd|credential|"
-    r"private[_-]?key|access[_-]?key)[A-Za-z0-9_.-]*)"
-    r"(\s*[:=]\s*)([\"']?)"
-    r"(?!\[REDACTED)(?!\d+(?:[\s\"',;)]|$))"
-    r"([^\s\"'\[<,;)]{8,})"
+_ASSIGNMENT_FIELD_PATTERN: Final[str] = (
+    r"[A-Za-z0-9_.-]*(?:api[_-]?key|secret|token|passw(?:or)?d|pwd|credential|"
+    r"private[_-]?key|access[_-]?key)[A-Za-z0-9_.-]*"
+)
+_SECRET_ASSIGNMENT_QUOTED: Final[re.Pattern[str]] = re.compile(
+    rf"(?i)(?<![A-Za-z0-9])"
+    rf"(?P<key>(?:\"{_ASSIGNMENT_FIELD_PATTERN}\"|'{_ASSIGNMENT_FIELD_PATTERN}'|{_ASSIGNMENT_FIELD_PATTERN}))"
+    rf"(?P<sep>\s*[:=]\s*)"
+    rf"(?:"
+    rf"\"(?!\[REDACTED)(?!<(?:repo|tmp|user)>)(?!\d+\")(?P<dval>(?:\\.|[^\"\\\r\n]){{8,}})\""
+    rf"|'(?!\[REDACTED)(?!<(?:repo|tmp|user)>)(?!\d+')(?P<sval>(?:\\.|[^'\\\r\n]){{8,}})'"
+    rf")"
+)
+_SECRET_ASSIGNMENT_UNQUOTED: Final[re.Pattern[str]] = re.compile(
+    rf"(?i)(?<![A-Za-z0-9])"
+    rf"(?P<key>{_ASSIGNMENT_FIELD_PATTERN})"
+    rf"(?P<sep>\s*[:=]\s*)(?P<quote>[\"']?)"
+    rf"(?!\[REDACTED)(?!\d+(?:[\s\"',;)]|$))"
+    rf"(?P<val>[^\s\"'\[<,;)]{{8,}})"
 )
 _EMAIL: Final[re.Pattern[str]] = re.compile(
     r"(?<![\w.+%-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b"
@@ -84,7 +102,8 @@ _TMP_PATH: Final[re.Pattern[str]] = re.compile(
     r"(?<![\w./~-])(?:/private)?/(?:var/folders|tmp)(?:/[^\s'\"`<>|:;,()\[\]{}]*)?"
 )
 _HOME_PATH: Final[re.Pattern[str]] = re.compile(
-    r"(?<![\w./~-])(/(?:Users|home)/)[A-Za-z0-9._-]+|(?i:\b([A-Z]:\\Users\\))[A-Za-z0-9._ -]+"
+    r"(?<![\w./~-])(/(?:Users|home)/)[A-Za-z0-9._-]+"
+    r"|(?i:\b([A-Z]:\\Users\\))(?:[A-Za-z0-9._-]+(?:\s+[A-Za-z0-9._-]+){1,2}(?=\\)|[A-Za-z0-9._-]+)"
 )
 _TRACEBACK_HEADER: Final[re.Pattern[str]] = re.compile(
     r"^(?P<prefix>.*?)Traceback \(most recent call last\):\s*$"
@@ -162,6 +181,21 @@ def _sub_count(
     return pattern.subn(replacement, text)
 
 
+def _auth_header_replacement(match: re.Match[str]) -> str:
+    scheme = match.group("scheme1") or match.group("scheme2") or match.group("scheme3") or ""
+    ws = match.group("ws1") or match.group("ws2") or match.group("ws3") or ""
+    return f"{scheme}{ws}{SECRET_PLACEHOLDER}"
+
+
+def _replace_quoted_secret(match: re.Match[str]) -> str:
+    quote = '"' if match.group("dval") is not None else "'"
+    return f"{match.group('key')}{match.group('sep')}{quote}{SECRET_PLACEHOLDER}{quote}"
+
+
+def _replace_unquoted_secret(match: re.Match[str]) -> str:
+    return f"{match.group('key')}{match.group('sep')}{match.group('quote')}{SECRET_PLACEHOLDER}"
+
+
 def _home_replacement(match: re.Match[str]) -> str:
     root = match.group(1) or match.group(2)
     return f"{root}{USER_PLACEHOLDER}"
@@ -215,11 +249,13 @@ class Redactor:
         for pattern in _TOKEN_FORMATS:
             text, found = _sub_count(pattern, SECRET_PLACEHOLDER, text)
             secrets += found
-        text, found = _sub_count(_AUTH_HEADER, rf"\1\2{SECRET_PLACEHOLDER}", text)
+        text, found = _sub_count(_AUTH_HEADER, _auth_header_replacement, text)
         secrets += found
         text, found = _sub_count(_URL_USERINFO, rf"\1{SECRET_PLACEHOLDER}@", text)
         secrets += found
-        text, found = _sub_count(_SECRET_ASSIGNMENT, rf"\1\2\3{SECRET_PLACEHOLDER}", text)
+        text, found = _sub_count(_SECRET_ASSIGNMENT_QUOTED, _replace_quoted_secret, text)
+        secrets += found
+        text, found = _sub_count(_SECRET_ASSIGNMENT_UNQUOTED, _replace_unquoted_secret, text)
         secrets += found
         text, emails = _sub_count(_EMAIL, EMAIL_PLACEHOLDER, text)
         text, found = _sub_count(_TMP_PATH, TMP_PLACEHOLDER, text)

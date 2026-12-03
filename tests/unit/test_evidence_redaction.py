@@ -225,3 +225,69 @@ def test_find_unredacted_reports_json_pointers() -> None:
     tree = {"a": ["ok", f"x {_AWS}"], "b": {"c": "jane@example.com"}, "d": "fine"}
     assert find_unredacted(tree) == ("/a/1", "/b/c")
     assert find_unredacted(_GH) == ("/",)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (
+            '{"api_key": "supersecret99", "model": "gemini-2.5-pro"}',
+            '{"api_key": "[REDACTED:secret]", "model": "gemini-2.5-pro"}',
+        ),
+        (
+            "'password': 'my secret phrase 123'",
+            "'password': '[REDACTED:secret]'",
+        ),
+        (
+            r'{"client_secret": "ab\"cd1234efgh"}',
+            '{"client_secret": "[REDACTED:secret]"}',
+        ),
+        (
+            "stripe=sk_live_51AbCdEfGhIjKlMnOpQrStUv hf=hf_aBcDeFgHiJkLmNoPqRsTuVwX",
+            "stripe=[REDACTED:secret] hf=[REDACTED:secret]",
+        ),
+        (
+            "Authorization: Token abcdefghijkl1234",
+            "Authorization: Token [REDACTED:secret]",
+        ),
+        (
+            "Authorization: ApiKey zzzzzzzzzzzz9999",
+            "Authorization: ApiKey [REDACTED:secret]",
+        ),
+        (
+            "token abcd1234efgh5678",
+            "token [REDACTED:secret]",
+        ),
+        (
+            r"C:\Users\Juan Perez\repo\app.py | C:\Users\alice failed to open config",
+            r"C:\Users\<user>\repo\app.py | C:\Users\<user> failed to open config",
+        ),
+        (
+            r"C:\Users\Mary Jane Watson\docs\a.txt",
+            r"C:\Users\<user>\docs\a.txt",
+        ),
+    ],
+)
+def test_hardened_secret_and_path_cases(raw: str, expected: str) -> None:
+    redactor = Redactor()
+    once = redactor.redact_text(raw)
+    twice = redactor.redact_text(once.text)
+    assert once.text == expected
+    assert twice.text == once.text
+    assert twice.counts.total == 0
+    assert find_unredacted({"out": once.text}) == ()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"token": "expired", "password": "invalid"}',
+        "token authentication failed before token serialization",
+        '{"api_key": "<repo>/config.yaml", "secret_dir": "<tmp>/run"}',
+    ],
+)
+def test_hardened_rules_avoid_false_positives(text: str) -> None:
+    result = Redactor().redact_text(text)
+    assert result.text == text
+    assert result.counts.total == 0
+    assert find_unredacted({"out": text}) == ()
