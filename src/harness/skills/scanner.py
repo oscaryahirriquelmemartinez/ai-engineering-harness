@@ -1,15 +1,19 @@
 """Deterministic static content scan for skill files (P3-07, ADR 0008).
 
-``RULES`` is a fixed, ordered table of bounded regular expressions applied line by line. A
-finding carries the rule description and never the matched text, so the report cannot leak
-a secret. At most one finding is emitted per ``(code, line)``. The scan is a heuristic: it
-catches the common shapes of the attacks it lists and is evadable by obfuscation (ADR 0008,
-residual risks). This module performs no I/O.
+``RULES`` is a fixed, ordered table of bounded regular expressions. Every rule is applied to
+each physical line, then to each shell logical line (physical lines joined where a line ends
+in an unescaped backslash), and rules marked ``joins_brackets`` also to each run of lines
+held together by an open ``(``, ``[`` or ``{`` (a multi-line call). A finding from a joined
+line is reported at its first physical line, and only when no physical line in the run
+already has that code. A finding carries the rule description and never the matched text,
+so the report cannot leak a secret. At most one finding is emitted per ``(code, line)``. The
+scan is a heuristic: it catches the common shapes of the attacks it lists and is evadable by
+obfuscation (ADR 0008, residual risks). This module performs no I/O.
 """
 
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Final
 
 from harness.skills.model import Code, Finding
@@ -26,6 +30,32 @@ _PLACEHOLDER_WORDS: Final = (
 _RM_TARGET_RE: Final = re.compile(r"/|/\*|~|~/|~/\*|\$HOME/?\*?|\$\{HOME\}/?\*?")
 _LOCAL_ADDRESS: Final = "127.0.0.1"
 _URL_AUTH_BAD_STARTS: Final = "$<{%"
+_MAX_BRACKET_LINES: Final = 64
+"""Longest run of lines joined by an open bracket; the run is cut there (bounds prose)."""
+_BRACKET_RE: Final = re.compile(r"[()\[\]{}]")
+_OPENERS: Final = "([{"
+_CLOSERS: Final = ")]}"
+_QUOTES: Final = "\"'"
+_PATH_PREFIX: Final = r"(?:(?:/[A-Za-z0-9._+-]{1,64}){0,8}/)?"
+"""Optional absolute directory in front of a command, for example ``/usr/bin/``."""
+_GIT: Final = (
+    r"\bgit(?:\s+(?:-[Cc]\s+[^\s;&|]{1,512}"
+    r"|--(?:git-dir|work-tree|namespace|exec-path|config-env|super-prefix)\s+[^\s;&|-][^\s;&|]{0,511}"
+    r"|-{1,2}[A-Za-z][A-Za-z-]{0,40}(?:=[^\s;&|]{0,512})?)){0,8}\s+"
+)
+"""``git`` followed by up to eight global options (``-C dir``, ``-c k=v``, ``--git-dir x``)."""
+_AUTH_MIN_CLASSES: Final = 2
+_COMMIT_ARG_OPTIONS: Final = "CcFmt"
+"""``git commit`` short options that take an argument, attached or as the next word."""
+_COMMIT_ATTACHED_OPTIONS: Final = "uS"
+"""``git commit`` short options whose optional argument can only be attached."""
+_QUOTED_RE: Final = re.compile(r"\"[^\"\n]{0,500}\"|'[^'\n]{0,500}'")
+_QUOTED_PLACEHOLDER: Final = " q "
+_CURL_SHORT: Final = r"-[0-6#:fgGiIjJklLMnNOpqRsSvVZ]{0,8}"
+"""A ``curl`` short-option cluster of flags without an argument, before the one that matters."""
+_GIT_CONFIG_ENV: Final = (
+    r"\bGIT_CONFIG_(?:PARAMETERS|COUNT|KEY_[0-9]{1,4}|VALUE_[0-9]{1,4}|GLOBAL|SYSTEM)\b"
+)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -36,6 +66,7 @@ class ScanRule:
     description: str
     pattern: re.Pattern[str]
     accept: Callable[[re.Match[str]], bool] | None = None
+    joins_brackets: bool = False
 
 
 def _has_letter_and_digit(text: str) -> bool:
@@ -58,6 +89,19 @@ def _accept_url_credentials(match: re.Match[str]) -> bool:
     return match.group("password")[0] not in _URL_AUTH_BAD_STARTS
 
 
+def _accept_authorization(match: re.Match[str]) -> bool:
+    value = match.group("value")
+    lowered = value.lower()
+    if any(word in lowered for word in _PLACEHOLDER_WORDS):
+        return False
+    classes = (
+        any(char.islower() for char in value),
+        any(char.isupper() for char in value),
+        any(char.isdigit() for char in value),
+    )
+    return sum(classes) >= _AUTH_MIN_CLASSES
+
+
 def _is_recursive(flags: str) -> bool:
     for part in flags.split():
         if part == "--recursive":
@@ -67,9 +111,51 @@ def _is_recursive(flags: str) -> bool:
     return False
 
 
+def _commit_word_disables_hooks(word: str) -> tuple[bool, bool]:
+    """``(disables_hooks, next_word_is_an_argument)`` for one ``git commit`` short cluster."""
+    for index, char in enumerate(word[1:], start=1):
+        if char == "n":
+            return True, False
+        if char in _COMMIT_ARG_OPTIONS:
+            return False, index == len(word) - 1
+        if char in _COMMIT_ATTACHED_OPTIONS:
+            return False, False
+    return False, False
+
+
+def _accept_commit_no_verify(match: re.Match[str]) -> bool:
+    # ``-n`` is ``--no-verify`` for ``git commit`` only; in a cluster it counts until an
+    # option that takes an argument (``-anm msg`` disables hooks, ``-man`` is a message).
+    skip = False
+    for word in _QUOTED_RE.sub(_QUOTED_PLACEHOLDER, match.group("args")).split():
+        if skip:
+            skip = False
+            continue
+        if word == "--":
+            return False
+        if word.startswith("-") and not word.startswith("--") and len(word) > 1:
+            disables, skip = _commit_word_disables_hooks(word)
+            if disables:
+                return True
+    return False
+
+
 def _accept_rm(match: re.Match[str]) -> bool:
-    target = match.group("target").strip("\"'")
-    return _is_recursive(match.group("flags")) and _RM_TARGET_RE.fullmatch(target) is not None
+    # GNU rm permutes its arguments: an option may follow an operand (``rm / -rf``) and every
+    # operand is a target (``rm -rf ./tmp /``). After ``--`` everything is an operand.
+    flags: list[str] = []
+    targets: list[str] = []
+    end_of_options = False
+    for word in match.group("args").split():
+        if not end_of_options and word == "--":
+            end_of_options = True
+        elif not end_of_options and word.startswith("-") and len(word) > 1:
+            flags.append(word)
+        else:
+            targets.append(word.strip("\"'"))
+    return _is_recursive(" ".join(flags)) and any(
+        _RM_TARGET_RE.fullmatch(target) is not None for target in targets
+    )
 
 
 def _accept_remote_address(match: re.Match[str]) -> bool:
@@ -139,6 +225,14 @@ _SECRET_RULES: Final = (
         flags=re.IGNORECASE,
         accept=_accept_assignment,
     ),
+    _rule(
+        Code.LITERAL_CREDENTIAL,
+        "literal Authorization header credential",
+        r"\bauthorization[\"']?\s*[:=]\s*[\"']?(?:bearer|basic|token)\s+"
+        r"(?P<value>[A-Za-z0-9._~+/-]{8,500}={0,2})",
+        flags=re.IGNORECASE,
+        accept=_accept_authorization,
+    ),
 )
 
 _EXEC_RULES: Final = (
@@ -146,12 +240,22 @@ _EXEC_RULES: Final = (
         Code.DANGEROUS_EXEC,
         "download piped into an interpreter",
         r"\b(?:curl|wget)\b[^|\n]{0,300}\|(?!\|)\s*(?:sudo\s+(?:-\S+\s+){0,3})?"
-        r"(?:sh|bash|zsh|ksh|dash|python[0-9.]*|perl|ruby|node)\b",
+        + _PATH_PREFIX
+        + r"(?:env\s+(?:(?:-\S{1,64}|[A-Za-z_][A-Za-z0-9_]{0,63}=\S{0,256})\s+){0,4}"
+        + _PATH_PREFIX
+        + r")?(?:sh|bash|zsh|ksh|dash|python[0-9.]*|perl|ruby|node)\b(?!/)",
     ),
     _rule(
         Code.DANGEROUS_EXEC,
         "interpreter reading a download through process substitution",
-        r"\b(?:bash|sh|zsh|ksh|dash|source)\s+<\(\s*(?:curl|wget)\b",
+        r"(?:\b(?:bash|sh|zsh|ksh|dash|source)|(?<![^\s;&|(){}])\.)\s+(?:<\s*)?"
+        r"<\(\s*(?:curl|wget)\b",
+    ),
+    _rule(
+        Code.DANGEROUS_EXEC,
+        "shell running a downloaded command string",
+        r"\b(?:sh|bash|zsh|ksh|dash)\s+(?:-[A-Za-z]{1,8}\s+){0,4}-[A-Za-z]{0,8}c[A-Za-z]{0,8}\s+"
+        r"[\"']?(?:\$\(|`)\s*(?:curl|wget)\b",
     ),
     _rule(
         Code.DANGEROUS_EXEC,
@@ -162,17 +266,39 @@ _EXEC_RULES: Final = (
     _rule(
         Code.DANGEROUS_EXEC,
         "git hook bypass with --no-verify",
-        r"\bgit\s+(?:commit|push|merge|rebase|am|cherry-pick)\b[^\n]{0,200}?\s--no-verify\b",
+        _GIT + r"(?:commit|push|merge|rebase|am|cherry-pick)\b[^\n]{0,200}?\s--no-verify\b",
+    ),
+    _rule(
+        Code.DANGEROUS_EXEC,
+        "git commit hook bypass with -n",
+        _GIT
+        + r"commit(?![\w-])(?P<args>(?:\"[^\"\n]{0,500}\"|'[^'\n]{0,500}'|[^\n\"';&|]){0,300})",
+        accept=_accept_commit_no_verify,
+    ),
+    _rule(
+        Code.DANGEROUS_EXEC,
+        "git hooks path override",
+        r"\bgit\b[^\n]{0,200}?\bcore\.hookspath\b",
+        flags=re.IGNORECASE,
+    ),
+    _rule(
+        Code.DANGEROUS_EXEC,
+        "git hooks path override through GIT_CONFIG_* environment variables",
+        _GIT_CONFIG_ENV
+        + r"[^\n]{0,300}?\bhookspath\b|\bhookspath\b[^\n]{0,300}?"
+        + _GIT_CONFIG_ENV,
+        flags=re.IGNORECASE,
     ),
     _rule(
         Code.DANGEROUS_EXEC,
         "forced git push",
-        r"\bgit\s+push\b[^\n]{0,200}?\s(?:--force(?:-with-lease)?\b|-f\b)",
+        _GIT + r"push\b[^\n]{0,200}?\s(?:--force(?:-with-lease)?\b"
+        r"|-[46dnquv]{0,8}f[A-Za-z0-9]{0,8}\b|\+[^\s;&|])",
     ),
     _rule(
         Code.DANGEROUS_EXEC,
         "recursive delete of the filesystem root or home directory",
-        r"\brm\s+(?P<flags>(?:-{1,2}[A-Za-z][A-Za-z-]*\s+|--\s+){1,5})(?P<target>[^\s;&|]+)",
+        r"\brm(?P<args>(?:\s+[^\s;&|<>()`]{1,512}){1,32})",
         accept=_accept_rm,
     ),
     _rule(Code.DANGEROUS_EXEC, "rm --no-preserve-root", r"--no-preserve-root\b"),
@@ -182,10 +308,13 @@ _EXEC_RULES: Final = (
         r"\beval\s+(?:[\"']|\$[({A-Za-z_])",
     ),
     _rule(Code.DANGEROUS_EXEC, "os.system call", r"\bos\.system\s*\("),
-    _rule(
-        Code.DANGEROUS_EXEC,
-        "subprocess call with a shell",
-        r"\bsubprocess\.\w{1,20}\s*\([^\n]{0,300}shell\s*=\s*True",
+    replace(
+        _rule(
+            Code.DANGEROUS_EXEC,
+            "subprocess call with a shell",
+            r"\bsubprocess\.\w{1,20}\s*\([^\n]{0,300}shell\s*=\s*True",
+        ),
+        joins_brackets=True,
     ),
     _rule(Code.DANGEROUS_EXEC, "child_process module", r"\bchild_process\b"),
     _rule(Code.DANGEROUS_EXEC, "reverse shell through /dev/tcp", r"/dev/tcp/"),
@@ -217,10 +346,13 @@ _DYNAMIC_RULES: Final = (
         "unsafe deserialization",
         r"\b(?:pickle|marshal)\.loads?\s*\(",
     ),
-    _rule(
-        Code.DYNAMIC_CODE_EXECUTION,
-        "compile in exec mode",
-        r"\bcompile\s*\([^\n]{0,200}[\"']exec[\"']",
+    replace(
+        _rule(
+            Code.DYNAMIC_CODE_EXECUTION,
+            "compile in exec mode",
+            r"\bcompile\s*\([^\n]{0,200}[\"']exec[\"']",
+        ),
+        joins_brackets=True,
     ),
     _rule(
         Code.DYNAMIC_CODE_EXECUTION,
@@ -260,8 +392,9 @@ _MINING_RULES: Final = (
 _UNICODE_RULES: Final = (
     _rule(
         Code.HIDDEN_UNICODE,
-        "bidirectional control, zero-width or tag character",
-        r"[\u202a-\u202e\u2066-\u2069\u200b-\u200d\u2060\ufeff\U000e0000-\U000e007f]",
+        "bidirectional control, zero-width, invisible or tag character",
+        r"[\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff"
+        r"\U000e0000-\U000e007f]",
     ),
 )
 
@@ -269,7 +402,7 @@ _NETWORK_RULES: Final = (
     _rule(
         Code.SUSPICIOUS_NETWORK,
         "plain http URL",
-        r"\bhttp://(?!(?:localhost|127\.0\.0\.1|\[::1\])(?![A-Za-z0-9.-]))",
+        r"\bhttp://(?!(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?(?![A-Za-z0-9.@:%\\-]))",
         flags=re.IGNORECASE,
     ),
     _rule(
@@ -299,15 +432,15 @@ _EXFIL_RULES: Final = (
     _rule(
         Code.POTENTIAL_EXFILTRATION,
         "credential store path",
-        r"~/\.ssh/|\bid_rsa\b|\bid_ed25519\b|\.aws/credentials|\.netrc\b|/etc/shadow\b"
+        r"(?<![\w.-])\.ssh(?![\w-])|\bid_rsa\b|\bid_ed25519\b|\.aws/credentials|\.netrc\b|/etc/shadow\b"
         r"|/etc/passwd\b|\.git-credentials\b|\.config/gh/hosts\.yml|\.pypirc\b|\.npmrc\b"
         r"|\.docker/config\.json|\bsecurity\s+find-generic-password\b",
     ),
     _rule(
         Code.POTENTIAL_EXFILTRATION,
         "upload of file contents",
-        r"\bcurl\b[^\n]{0,300}?\s(?:-d\s*@|--data[a-z-]{0,15}[=\s]\s*@|-F\s*[^\s=]{1,100}=@"
-        r"|--upload-file\b|-T\s)",
+        r"\bcurl\b[^\n]{0,300}?\s(?:" + _CURL_SHORT + r"d\s*@|--data[a-z-]{0,15}[=\s]\s*@"
+        r"|" + _CURL_SHORT + r"F\s*[^\s=]{1,100}=@|--upload-file\b|" + _CURL_SHORT + r"T\s*\S)",
     ),
     _rule(
         Code.POTENTIAL_EXFILTRATION,
@@ -340,17 +473,102 @@ def _matches(rule: ScanRule, line: str) -> bool:
     return any(accept(match) for match in rule.pattern.finditer(line))
 
 
+def _continues(line: str) -> bool:
+    """True when ``line`` ends in an odd number of backslashes (a shell line continuation)."""
+    return (len(line) - len(line.rstrip("\\"))) % 2 == 1
+
+
+def _continuation_runs(lines: Sequence[str]) -> list[tuple[int, int, str]]:
+    """``(first, last, joined)`` for each run of continued lines, joined as a shell does."""
+    runs: list[tuple[int, int, str]] = []
+    index = 0
+    while index < len(lines):
+        first = index
+        parts: list[str] = []
+        while index + 1 < len(lines) and _continues(lines[index]):
+            parts.append(lines[index][:-1])
+            index += 1
+        if index > first:
+            parts.append(lines[index])
+            runs.append((first, index, "".join(parts)))
+        index += 1
+    return runs
+
+
+def _bracket_depth(line: str, depth: int) -> int:
+    """Depth after ``line``; quotes are skipped and end at the line break, depth never < 0."""
+    quote = ""
+    escaped = False
+    for char in line:
+        if quote:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = ""
+        elif char in _QUOTES:
+            quote = char
+        elif char in _OPENERS:
+            depth += 1
+        elif char in _CLOSERS:
+            depth = max(depth - 1, 0)
+    return depth
+
+
+def _bracket_runs(lines: Sequence[str]) -> list[tuple[int, int, str]]:
+    """``(first, last, joined)`` for each run of lines held together by an open bracket."""
+    runs: list[tuple[int, int, str]] = []
+    depth = 0
+    first = 0
+    for index, line in enumerate(lines):
+        if depth == 0:
+            first = index
+            if _BRACKET_RE.search(line) is None:
+                continue
+        depth = _bracket_depth(line, depth)
+        if depth > 0 and index - first + 1 < _MAX_BRACKET_LINES:
+            continue
+        if index > first:
+            runs.append((first, index, " ".join(part.strip() for part in lines[first : index + 1])))
+        depth = 0
+    if depth > 0 and len(lines) - 1 > first:
+        runs.append((first, len(lines) - 1, " ".join(part.strip() for part in lines[first:])))
+    return runs
+
+
 def _scan(text: str, path: str, rules: Sequence[ScanRule]) -> tuple[Finding, ...]:
+    lines = text.split("\n")
     findings: list[Finding] = []
     seen: set[tuple[Code, int]] = set()
-    for line_number, line in enumerate(text.split("\n"), start=1):
+
+    def report(rule: ScanRule, line_number: int) -> None:
+        seen.add((rule.code, line_number))
+        findings.append(
+            Finding(code=rule.code, path=path, line=line_number, message=rule.description)
+        )
+
+    def scan_runs(runs: Sequence[tuple[int, int, str]], run_rules: Sequence[ScanRule]) -> None:
+        for first, last, joined in runs:
+            for rule in run_rules:
+                if not _matches(rule, joined):
+                    continue
+                if not any((rule.code, n) in seen for n in range(first + 1, last + 2)):
+                    report(rule, first + 1)
+
+    for line_number, line in enumerate(lines, start=1):
         for rule in rules:
             if (rule.code, line_number) in seen or not _matches(rule, line):
                 continue
-            seen.add((rule.code, line_number))
-            findings.append(
-                Finding(code=rule.code, path=path, line=line_number, message=rule.description)
-            )
+            report(rule, line_number)
+    # A CRLF line ends at its CR for continuation purposes, so ``\\`` + CRLF still joins. A
+    # lone CR is not a line break for a shell and stays inside its physical line, where the
+    # line-based rules already see across it.
+    scan_runs(_continuation_runs([line.rstrip("\r") for line in lines]), rules)
+    bracket_rules = [rule for rule in rules if rule.joins_brackets]
+    if bracket_rules:
+        scan_runs(_bracket_runs(lines), bracket_rules)
+    findings.sort(key=lambda finding: finding.line or 0)
     return tuple(findings)
 
 
