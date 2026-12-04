@@ -126,22 +126,37 @@ sibling names that collide after Unicode NFC normalization and case folding are
 ### 4. Content scanner
 
 `harness.skills.scanner.RULES` is a fixed, ordered table of bounded regular expressions
-(no nested unbounded quantifiers) applied line by line to every text file. A finding
-carries the rule description and never the matched text, so a report cannot leak what it
-found. At most one finding is emitted per code and line.
+(no nested unbounded quantifiers) applied to every text file in three passes:
+
+1. Each physical line.
+2. Each shell logical line: physical lines joined where a line ends in an odd number of
+   backslashes, with the backslash and line break removed as a shell removes them (so
+   `cu\` + `rl` reads `curl`). A CRLF line ends at its CR here, so `\` + CRLF joins too; a
+   lone CR is not a line break and stays inside its physical line. The join also happens
+   inside quotes, where a shell keeps the backslash literal; that errs towards a finding.
+3. For the rules marked `joins_brackets` only (`subprocess` with a shell, `compile` in exec
+   mode): each run of lines held together by an open `(`, `[` or `{`, joined with spaces.
+   Brackets inside quotes are skipped, quotes end at the line break, and a run is cut after
+   64 lines so that an unbalanced bracket in prose cannot join a whole file.
+
+A finding from a joined line is reported at its first physical line, and only when no
+physical line of the run already has that code, so pass 1 findings and their line numbers
+are unchanged. A finding carries the rule description and never the matched text, so a
+report cannot leak what it found. At most one finding is emitted per code and line.
 
 | Code | Severity | Detects |
 |---|---|---|
-| `literal-secret` | critical | AWS key ids, GitHub tokens, Slack tokens, private key blocks, Stripe live keys, Google API keys, Anthropic and OpenAI style keys, JWTs, URLs with `user:password@`, and `api_key`/`secret`/`token`/`password` assignments with a 16 or more character value that has a letter and a digit and is not a placeholder |
-| `dangerous-exec` | critical | A download piped into an interpreter, `bash <(curl ...)`, the Decision 3 bypass flags, `git ... --no-verify`, forced `git push`, `rm -rf` of `/`, `~` or `$HOME`, `--no-preserve-root`, shell `eval` of a string or expansion, `os.system`, `subprocess` with a shell, `child_process`, reverse shells, `mkfs`, `dd` to a device |
+| `literal-secret` | critical | AWS key ids, GitHub tokens, Slack tokens, private key blocks, Stripe live keys, Google API keys, Anthropic and OpenAI style keys, JWTs, URLs with `user:password@`, `api_key`/`secret`/`token`/`password` assignments with a 16 or more character value that has a letter and a digit and is not a placeholder, and `Authorization` (or `Proxy-Authorization`) headers with a `Bearer`, `Basic` or `token` credential of 8 or more token68 characters that mixes at least two of lowercase, uppercase and digits and is not a placeholder (`$TOKEN`, `${X}`, `<token>`, `{token}` and `YOUR_...` never match) |
+| `dangerous-exec` | critical | A download piped into an interpreter, also by absolute path or through `env` (`\| /bin/bash`, `\| /usr/bin/env sh`); `bash <(curl ...)`, `bash < <(curl ...)` and `. <(curl ...)`; the Decision 3 bypass flags; `git ... --no-verify`; `git commit -n`, also inside a short-option cluster before any option that takes an argument (`-anm msg` is flagged, `-m -n` and `-man` are messages); forced `git push` (`--force`, `--force-with-lease`, `-f`, a cluster such as `-fu` or `-uf`, or a `+` refspec such as `+main`); a `git` command line that names `core.hooksPath` (`-c`, `--config-env`, `git config`), and a `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>`, `GIT_CONFIG_GLOBAL` or `GIT_CONFIG_SYSTEM` variable on the same line as `hooksPath`; a shell running a downloaded command string (`sh -c "$(curl ...)"`, `` bash -c `wget ...` ``); `rm` with a recursive flag anywhere among its arguments and `/`, `~` or `$HOME` among its operands (`rm -rf ./tmp /`, `rm / -rf`); `--no-preserve-root`; shell `eval` of a string or expansion; `os.system`; `subprocess` with a shell; `child_process`; reverse shells; `mkfs`; `dd` to a device. The `git` rules see through up to eight global options before the subcommand (`git -C . push --force`, `git --git-dir x commit --no-verify`) |
 | `dynamic-code-execution` | critical | `eval(`, `exec(`, `new Function(`, `__import__(`, `importlib.import_module(`, `pickle`/`marshal` loads, `compile(..., "exec")`, `Invoke-Expression`, `vm.runIn...Context(` |
 | `crypto-mining` | critical | Miner binaries, `stratum+tcp://` style URLs, well-known pool hosts |
-| `hidden-unicode` | critical | Bidirectional controls (U+202A to U+202E, U+2066 to U+2069), zero-width characters (U+200B to U+200D, U+2060, U+FEFF), the tag block (U+E0000 to U+E007F) |
-| `suspicious-network` | warning | Plain `http://` (except loopback), URLs with a raw IPv4 host, tunnel, paste and collector hosts, `socat`, `netcat`, `.onion` |
-| `potential-exfiltration` | warning | Credential store paths, uploads of file contents with `curl` or `wget`, environment or base64 output piped to the network |
+| `hidden-unicode` | critical | Bidirectional controls (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069), zero-width and invisible characters (U+00AD, U+200B to U+200D, U+2060 to U+2064, U+FEFF), the tag block (U+E0000 to U+E007F) |
+| `suspicious-network` | warning | Plain `http://` (except loopback with an optional port and nothing that makes it userinfo: `http://localhost@evil.tld` and `http://127.0.0.1:80@evil.tld` are flagged), URLs with a raw IPv4 host, tunnel, paste and collector hosts, `socat`, `netcat`, `.onion` |
+| `potential-exfiltration` | warning | Credential store paths (a `.ssh` path segment anywhere: `~/.ssh`, `$HOME/.ssh/`, `/root/.ssh/`), uploads of file contents with `curl` (including `-T/path` with no space and a cluster of flags without arguments in front of `-T`, `-d` or `-F`, such as `-sT /path`) or `wget`, environment or base64 output piped to the network |
 
-Critical rules block; warnings are reported for the reviewer. The `rm` rule also sees
-through the `--` end-of-options marker (`rm -rf -- /`). The tests hold a positive and a
+Critical rules block; warnings are reported for the reviewer. The `rm` rule reads up to 32
+arguments until `;`, `&`, `|`, a redirection, a parenthesis or a backtick; it treats every
+word after `--` as an operand (`rm -rf -- /` is flagged, `rm -- -rf /` is not). The tests hold a positive and a
 negative example for every rule (for example `api_key = "${API_KEY}"`, `rm -rf build/` and
 `caf\u00e9` must not match). A false positive is fixed by rewording the skill or by amending
 this ADR with a narrower rule; there is no inline suppression comment.
@@ -192,7 +207,9 @@ symlink is `symlink`.
   `(path, line, code, message)`. It has `ok` (no critical finding), `critical`, `warnings`
   and a JSON-safe `to_dict()` that includes `contract_version`. Equal trees give equal
   reports regardless of creation order. `CONTRACT_VERSION` is bumped whenever any verdict
-  changes.
+  changes: the minor version when rules only get stricter (more findings, same codes and
+  report shape), the major version when a code or a field of the report is removed,
+  renamed or changes meaning, the patch version for a fix that removes a false positive.
 - `validate_skills_tree(root)` never raises. An unexpected exception becomes one
   `internal-error` finding that names only the exception type; read errors are `io-error`
   with the exception type only, never the message or a path from the operating system.
@@ -213,6 +230,19 @@ P3-07 ships the validator and its tests only. The follow-up adds
 first real skill. `scripts/verify.sh` is a protected gate path, so that change needs
 explicit verifier-guard approval, and a human raises `tests/TEST_FLOOR` (also protected) for
 the tests added here.
+
+### Version history
+
+- `CONTRACT_VERSION` 1.0.0: first contract (P3-07).
+- `CONTRACT_VERSION` 1.1.0: scanner hardening. No code, severity or report field changed;
+  input that 1.0.0 passed can now produce findings. Closed bypasses: `http://` loopback
+  with userinfo, `rm` with several operands or flags after the target, a download piped to
+  an absolute path or `env`, `. <(curl ...)`, `git` global options before the subcommand,
+  `core.hooksPath` overrides and `+` refspecs, shell line continuations and multi-line
+  `subprocess`/`compile` calls, `Authorization` header credentials, more invisible Unicode,
+  `.ssh` paths outside `~`, `curl -T` with no space, `git commit -n`, clustered short flags
+  (`git push -fu`, `curl -sT`), `sh -c "$(curl ...)"` and `GIT_CONFIG_*` variables that
+  set `hooksPath`.
 
 ## Finding codes
 
@@ -285,7 +315,8 @@ severity table drifts from an independent golden copy, or if a code has no repro
 
 - The scanner is a heuristic over regular expressions. Obfuscation (string splitting,
   encodings, homoglyphs outside the listed ranges, instructions in prose) evades it, so it
-  complements review and does not replace it.
+  complements review and does not replace it. A known shape it does not model: a
+  `subprocess` function imported by name (`from subprocess import run`).
 - Rules produce false positives on prose and examples (for example a skill that teaches
   `curl | sh` is blocked). The remedy is rewording or a narrower rule in this ADR.
 - CRLF files are rejected, and so are binary assets. Both are deliberate and may annoy
