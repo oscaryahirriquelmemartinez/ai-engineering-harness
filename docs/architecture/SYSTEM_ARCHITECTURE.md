@@ -35,6 +35,7 @@ GitHub Actions (ci.yml, SHA-pinned, contents: read; trusted guard copy from main
 | `src/harness/path_gate.py` | `evaluate_path_edit()`: protected gate paths are `TAMPER_WITH_VERIFICATION_GATES` |
 | `src/harness/loop/` | Level 2 loop controller with persistent ledger and pure circuit breaker ([ADR 0004](ADR/0004-loop-controller.md)) |
 | `src/harness/evidence/` | Deterministic, redacted, schema-validated evidence package per change ([ADR 0005](ADR/0005-evidence-package.md)) |
+| `src/harness/agents/` | Pure, stdlib-only argv allowlist and bypass-flag classifier for `claude`, `codex`, `gemini` and `git`; every derived action goes through `evaluate()` ([ADR 0006](ADR/0006-agent-cli-argv-allowlist.md)) |
 | `src/harness/skills/` | Pure, stdlib-only skill and manifest contract: strict frontmatter parser, layout and budget checks, content scanner, manifest validator; `__init__.py` is the only I/O ([ADR 0008](ADR/0008-skill-manifest-contract.md)) |
 | `tests/TEST_FLOOR` | Committed minimum number of passing tests; may only rise |
 | `tests/unit/` | Unit tests for the package |
@@ -68,8 +69,9 @@ Action ──> required_level() ──> evaluate(action, granted, human_approved
 - `actions.py` and `policy.py` perform no I/O and read no clock or randomness, so the same
   inputs always give equal receipts.
 - `harness.loop` (P3-03) is the first runtime consumer: it calls `evaluate()` at Level 2,
-  without approval, before every read, write and dispatch. P3-05 (agent CLI adapter) will
-  follow.
+  without approval, before every read, write and dispatch. `harness.agents` (P3-05 part 1)
+  is the second: it maps each CLI argv to actions and evaluates every one of them. The
+  P3-05 runner (part 2) will execute only argv it allowed.
 - `.githooks/pre-push` enforces the `main` rules independently in Bash. Tests keep the two in
   parity (ADR 0002).
 
@@ -162,6 +164,22 @@ verify.sh: BASE snapshot (mktemp) ──> guard static ──> lint/types ──
 4. Push to the remote is Level 3 (`Action.PUSH_WORK_BRANCH`) and needs human approval.
    `Action.PUSH_MAIN` is `FORBIDDEN`.
 5. CI re-runs `scripts/verify.sh` on a clean runner.
+
+## CLI argument allowlist (P3-05)
+
+```
+evaluate_argv(argv, granted, *, human_approved)          (pure; never raises, never executes)
+  validate list/tuple of str ──> parse_argv against CATALOG (per binary, subcommand, scope)
+    ──> findings (bypass categories carry a FORBIDDEN action; others are structural)
+    ──> actions = command action + finding actions ──> policy.evaluate() for each
+    ──> unknown binary / structural finding: DENY;  else most restrictive decision
+  ArgvEvaluation (frozen receipt) ──> log_evaluation(): one JSON line, no argument values
+                                  ──> argv_for_execution(): argv tuple, only when ALLOW
+```
+
+- Flags are resolved in the scope they appear in, so `git commit -n` (skip hooks) and
+  `git push -n` (dry run) differ; `--flag=value`, `--flag value` and short clusters are
+  equivalent; anything not declared is denied (ADR 0006).
 
 ## Extension points
 

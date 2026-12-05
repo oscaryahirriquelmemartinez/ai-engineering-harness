@@ -13,9 +13,10 @@ never unlocks a forbidden action. Level 3 includes:
 - Merging pull requests into `main`.
 - Publishing packages, creating releases or deploying.
 - Calling external APIs with real-world side effects (messages, payments, tickets).
-- Invoking an external agent CLI. This happens only through the typed adapter planned in
-  P3-05, inside an isolated worktree or sandbox, with explicit budgets and timeouts
-  (Decision 3).
+- Invoking an external agent CLI. This happens only through the typed adapter of P3-05,
+  inside an isolated worktree or sandbox, with explicit budgets and timeouts (Decision 3).
+  Its argv is first judged by `harness.agents.evaluate_argv`
+  ([ADR 0006](../architecture/ADR/0006-agent-cli-argv-allowlist.md)).
 - Destructive local operations that irreversibly discard work, such as `git reset --hard`
   or `rm -rf` (`destructive_local_operation`).
 
@@ -32,7 +33,9 @@ Rules for pushing and agent execution:
 6. Agents never modify `git config`, except `core.hooksPath` through
    `scripts/install-hooks.sh`; commit identity is passed per command with `git -c`.
 7. Never pass approval or sandbox bypass flags to an agent CLI
-   (`--dangerously-bypass-approvals-and-sandbox`, `--permission-mode bypassPermissions`).
+   (`--dangerously-bypass-approvals-and-sandbox`, `--permission-mode bypassPermissions`,
+   `--dangerously-skip-permissions`, `--yolo`, `--approval-mode yolo`,
+   `--sandbox danger-full-access`, `--ask-for-approval never`).
 8. Never edit the verification gates (`scripts/verify.sh`, `scripts/install-hooks.sh`,
    `src/harness/verifier_guard.py`, `src/harness/path_gate.py`, `tests/TEST_FLOOR`,
    `.githooks/`, `.github/workflows/`, `[tool.*]` in `pyproject.toml`) inside the change
@@ -43,8 +46,8 @@ Rules for pushing and agent execution:
 The prohibitions in rules 3 to 8, the "never add or change remotes" clause of rule 2 and the
 secrets rule below are the `FORBIDDEN` actions in `harness.actions`. Rule 1 (verify before
 pushing) and the `origin`-only clause of rule 2 are not separate catalog actions: rule 1 is
-enforced by `.githooks/pre-push`, and the remote a push targets is checked by the CLI adapter
-planned in P3-05. `tests/unit/test_actions.py` fails if this policy and the catalog drift
+enforced by `.githooks/pre-push`, and the remote a push targets is checked by the argv
+classifier of P3-05 (`harness.agents`), which allows `git push` only to `origin`. `tests/unit/test_actions.py` fails if this policy and the catalog drift
 apart. `tests/unit/test_git_hooks.py` runs `.githooks/pre-push` and `evaluate()` over one
 shared table of pushes and deletions and requires both outcomes.
 
@@ -94,6 +97,21 @@ Markdown summary shows untrusted text only inside code spans or fences, so commi
 cannot inject HTML or `@`-mentions. Redaction is pattern-based: a token in an unknown format,
 with no secret-like name next to it, is not caught. Writing to a gate path is denied by
 `harness.path_gate` after symlinks are resolved.
+
+## CLI argument allowlist (P3-05)
+
+`harness.agents.evaluate_argv(argv, granted, *, human_approved)`
+([ADR 0006](../architecture/ADR/0006-agent-cli-argv-allowlist.md)) is a pure, fail-closed
+allowlist for the argv of `claude`, `codex`, `gemini` and `git`. Only declared binaries,
+subcommands, flags, values and operand counts are allowed; anything else is denied. It
+classifies every spelling of a bypass (`--flag=value` and `--flag value`, short clusters,
+case variants, abbreviations, operands after `--`) into its forbidden action:
+`use_bypass_flags` for approval, sandbox and configuration overrides of agent CLIs,
+`skip_hooks` for `--no-verify` and `core.hooksPath`, `force_push`, `modify_git_config`,
+`rewrite_published_history`, `push_main` and `delete_main`. Each derived action goes through
+`harness.policy.evaluate`, so approval never unlocks a finding. The structured log record of
+an evaluation never contains an argument value. The argv is only ever executed as a list,
+never through a shell.
 
 ## Skill and manifest contract (P3-07)
 
