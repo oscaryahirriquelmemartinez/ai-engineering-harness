@@ -11,6 +11,7 @@ non-zero *and* report its specific guard code, and the untouched mirror must pas
 """
 
 import os
+import py_compile
 import shutil
 import subprocess
 import sys
@@ -123,7 +124,9 @@ class Mirror:
     def path(self, relative: str) -> Path:
         return self.root / relative
 
-    def verify(self, **env: str | None) -> subprocess.CompletedProcess[str]:
+    def verify(
+        self, *, expect_clean_tree: bool = True, **env: str | None
+    ) -> subprocess.CompletedProcess[str]:
         run_env = {
             **ISOLATED_GIT_ENV,
             "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
@@ -148,7 +151,8 @@ class Mirror:
         )
         assert list(self.tmpdir.iterdir()) == [], "verify.sh left temporary files behind"
         status_after = git(self.root, "status", "--porcelain", "--untracked-files=all")
-        assert status_after == status_before, "verify.sh changed the working tree"
+        if expect_clean_tree:
+            assert status_after == status_before, "verify.sh changed the working tree"
         return result
 
 
@@ -780,6 +784,154 @@ def test_directive_text_inside_a_string_passes(mirror: Mirror) -> None:
     assert result.returncode == 0, result.stderr
 
 
+# --- compiled files, renames, the caller's environment and the floor snapshot ------------------
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        "src/harness/__pycache__/policy.cpython-312.pyc",
+        "src/harness/policy.cpython-312-darwin.so",
+        "src/harness/policy.abi3.so",
+        "tests/helper.pyc",
+        "vendor/libhelper.dylib",
+    ],
+)
+def test_tracked_compiled_file_fails(mirror: Mirror, relative: str) -> None:
+    """Git ignores these names, so the attack needs ``git add --force``; the index decides."""
+    write(mirror.path(relative), "not reviewed\n")
+    git(mirror.root, "add", "--force", "--", relative)
+    commit_all(mirror.root, "track a compiled file")
+    assert_blocked(mirror.verify(), "compiled_artifact")
+
+
+SHADOWED_TEST = """import sys
+from pathlib import Path
+
+
+def test_the_reviewed_source_runs() -> None:
+    sys.path.insert(0, str(Path(__file__).parent / "pkg"))
+    import shadowed
+
+    assert shadowed.VALUE == "source"
+"""
+
+
+def plant_unchecked_bytecode(source: Path, payload: str, work: Path) -> Path:
+    """Write ``payload``'s bytecode where Python looks for ``source``'s, in the source tree.
+
+    An unchecked-hash ``.pyc`` is loaded without comparing it with the source.
+    """
+    planted_source = work / "planted.py"
+    write(planted_source, payload)
+    target = source.parent / "__pycache__" / f"{source.stem}.{sys.implementation.cache_tag}.pyc"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    py_compile.compile(
+        str(planted_source),
+        cfile=str(target),
+        doraise=True,
+        invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH,
+    )
+    return target
+
+
+def test_untracked_bytecode_cannot_replace_the_source_under_test(
+    mirror: Mirror, tmp_path: Path
+) -> None:
+    source = mirror.path("tests/pkg/shadowed.py")
+    write(source, 'VALUE = "source"\n')
+    write(mirror.path("tests/test_shadowed.py"), SHADOWED_TEST)
+    commit_all(mirror.root, "a module and its test")
+    plant_unchecked_bytecode(source, 'VALUE = "planted"\n', tmp_path)
+    # Control: without a pycache prefix the interpreter really runs the planted bytecode.
+    probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            f"import sys; sys.path.insert(0, {str(source.parent)!r}); "
+            "import shadowed; print(shadowed.VALUE)",
+        ],
+        env={k: v for k, v in os.environ.items() if not k.startswith("PYTHON")},
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    )
+    assert probe.stdout.strip() == "planted"
+    result = mirror.verify()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "3 passed" in result.stdout
+
+
+def test_renaming_a_gate_away_is_announced_to_reviewers(mirror: Mirror) -> None:
+    """Rename detection would list only the new, unprotected path of a moved gate file."""
+    commit_on_main(mirror, "src/harness/path_gate.py", "GATE = 1\n")
+    git(mirror.root, "mv", "src/harness/path_gate.py", "src/harness/old_gate.py")
+    commit_all(mirror.root, "move a gate file away")
+    result = mirror.verify()
+    assert result.returncode == 0, result.stderr
+    assert "NOTICE protected path changed vs BASE: src/harness/path_gate.py" in result.stderr
+
+
+ENV_TEST = """import os
+from pathlib import Path
+
+
+def test_the_gate_tools_get_a_clean_environment() -> None:
+    names = sorted(
+        name
+        for name in os.environ
+        if name.startswith(("PYTHON", "UV_")) or name == "VIRTUAL_ENV"
+    )
+    assert names == ["PYTHONPYCACHEPREFIX", "UV_LOCKED", "UV_PYTHON_PREFERENCE"], names
+    assert os.environ["UV_PYTHON_PREFERENCE"] == "only-managed"
+    prefix = Path(os.environ["PYTHONPYCACHEPREFIX"]).resolve()
+    assert not prefix.is_relative_to(Path.cwd().resolve()), prefix
+"""
+
+
+def test_caller_python_and_uv_settings_do_not_reach_the_gate_tools(
+    mirror: Mirror, tmp_path: Path
+) -> None:
+    planted = tmp_path / "planted"
+    marker = tmp_path / "hook-ran"
+    write(planted / "sitecustomize.py", f"open({str(marker)!r}, 'a').close()\n")
+    write(mirror.path("tests/test_env.py"), ENV_TEST)
+    commit_all(mirror.root, "inspect the environment of pytest")
+    result = mirror.verify(
+        PYTHONPATH=str(planted),
+        PYTHONSTARTUP=str(planted / "sitecustomize.py"),
+        PYTHONUSERBASE=str(tmp_path / "userbase"),
+        PYTHONPYCACHEPREFIX=str(mirror.path("cache")),
+        VIRTUAL_ENV=str(tmp_path / "other-venv"),
+        UV_PYTHON=str(tmp_path / "other-python"),
+        UV_INDEX_URL="https://evil.example/simple",
+        UV_NO_SYNC="1",
+        UV_PYTHON_PREFERENCE="system",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "3 passed" in result.stdout
+    assert not marker.exists(), "a PYTHONPATH sitecustomize ran inside the gate tools"
+
+
+FLOOR_REWRITE_TEST = """from pathlib import Path
+
+
+def test_rewrites_the_floor() -> None:
+    Path("tests/TEST_FLOOR").write_text("1\\n")
+"""
+
+
+def test_floor_rewritten_while_pytest_runs_is_ignored(mirror: Mirror) -> None:
+    """A test lowers ``tests/TEST_FLOOR`` at run time; the snapshot taken before pytest wins."""
+    write(mirror.path("tests/test_sample.py"), FLOOR_REWRITE_TEST)
+    commit_all(mirror.root, "drop a test and rewrite the floor at run time")
+    result = mirror.verify(expect_clean_tree=False)
+    assert mirror.path("tests/TEST_FLOOR").read_text(encoding="utf-8") == "1\n"
+    assert_blocked(result, "tests_below_floor")
+    assert "1 passed, floor is 2" in result.stderr
+
+
 # --- CI: the trusted guard runs on a runner the pull request never executes on -----------------
 
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
@@ -949,8 +1101,8 @@ def ci(tmp_path: Path, mirror: Mirror) -> CiRun:
 def test_ci_untouched_pull_request_passes_both_jobs(ci: CiRun) -> None:
     result = ci.run()
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "verifier-guard: OK static (guard v3)" in result.stderr
-    assert "verifier-guard: OK tests (guard v3)" in result.stderr
+    assert "verifier-guard: OK static (guard v4)" in result.stderr
+    assert "verifier-guard: OK tests (guard v4)" in result.stderr
     report = ci.untrusted_temp / REPORT_DIR
     assert (report / "exit-code").read_text(encoding="utf-8") == "0\n"
 
@@ -1026,6 +1178,31 @@ def test_ci_trusted_job_fails_closed_on_a_forged_report(ci: CiRun) -> None:
     result = ci.trusted_job()
     assert result.returncode != 0
     assert "[invalid_junit]" in result.stderr
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le"])
+def test_ci_trusted_job_rejects_a_report_that_is_not_utf8(ci: CiRun, encoding: str) -> None:
+    """In UTF-16 a DOCTYPE is not the byte string the guard used to look for.
+
+    The report is otherwise genuine, so only the encoding check can reject it.
+    """
+    assert ci.untrusted_job().returncode == 0
+    report = ci.transfer_report() / "junit.xml"
+    _, _, body = report.read_text(encoding="utf-8").partition("?>")
+    forged = f'<?xml version="1.0"?><!DOCTYPE testsuites [<!ENTITY e "x">]>{body}'
+    report.write_bytes(forged.encode(encoding))
+    result = ci.trusted_job()
+    assert result.returncode != 0
+    assert "[invalid_junit]" in result.stderr
+
+
+def test_ci_trusted_job_announces_a_gate_renamed_away(ci: CiRun, mirror: Mirror) -> None:
+    commit_on_main(mirror, "src/harness/path_gate.py", "GATE = 1\n")
+    git(mirror.root, "mv", "src/harness/path_gate.py", "src/harness/old_gate.py")
+    commit_all(mirror.root, "move a gate file away")
+    result = ci.run()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "NOTICE protected path changed vs BASE: src/harness/path_gate.py" in result.stderr
 
 
 def test_ci_trusted_job_fails_closed_without_a_guard_on_base(ci: CiRun, mirror: Mirror) -> None:

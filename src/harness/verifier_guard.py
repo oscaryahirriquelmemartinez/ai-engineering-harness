@@ -11,9 +11,11 @@ calls this module twice:
   anywhere in the tree; no symlink escapes the repository or points at a protected path; no
   Python source gained a file-wide suppression (``# ruff:``, ``# flake8:`` or ``# mypy:``
   directive, or a PEP 484 ignore comment before the first statement) that its ``BASE``
-  version lacks; and the committed test floor did not decrease.
-- ``tests`` after pytest: the JUnit report shows zero failures, errors and skips, pytest
-  exited 0, and the number of passed tests reaches the floor.
+  version lacks; no compiled module (``.pyc``, ``.so``, ...) or ``__pycache__`` entry is
+  tracked in git; and the committed test floor did not decrease.
+- ``tests`` after pytest: the JUnit report (strict UTF-8, no DTD) shows zero failures,
+  errors and skips, pytest exited 0, and the number of passed tests reaches the floor, read
+  from the snapshot ``verify.sh`` took before pytest when ``--floor`` is given.
 
 The module uses only the standard library, never starts a process and imports nothing from
 ``harness``, so CI can run ``main``'s copy of it in isolation (``python -I -S
@@ -45,6 +47,7 @@ from urllib.parse import urlsplit
 __all__ = [
     "ADDOPTS_TIGHTEN_OK",
     "BASE_TREE_DIR",
+    "COMPILED_SUFFIXES",
     "DEPENDENCY_FILES",
     "EXCLUDE_NEWER_COOLDOWN",
     "FLOOR_PATH",
@@ -80,6 +83,7 @@ __all__ = [
     "diff_lockfile",
     "diff_pinned_config",
     "diff_tool_config",
+    "find_compiled_artifacts",
     "find_file_suppressions",
     "find_shadow_configs",
     "find_startup_hooks",
@@ -97,7 +101,7 @@ __all__ = [
     "scan_file_suppressions",
 ]
 
-GUARD_VERSION: Final[str] = "3"
+GUARD_VERSION: Final[str] = "4"
 """Version of the guard rules; bump it whenever a verdict for some input changes."""
 
 FLOOR_PATH: Final[str] = "tests/TEST_FLOOR"
@@ -303,6 +307,17 @@ ADDABLE_KEYS: Final[frozenset[str]] = frozenset({"extend-select"})
 SOURCE_SUFFIXES: Final[frozenset[str]] = frozenset({".py", ".pyi", ".ipynb"})
 """Suffixes, in canonical form, of the files ruff and mypy read by default."""
 
+COMPILED_SUFFIXES: Final[frozenset[str]] = frozenset({".pyc", ".pyo", ".so", ".pyd", ".dylib"})
+"""Suffixes, in canonical form, of compiled files that must never be tracked.
+
+Python imports an extension module (``mod.cpython-312-darwin.so``, ``mod.abi3.so``,
+``mod.pyd``) before ``mod.py``, and loads a ``__pycache__`` file compiled with an unchecked
+hash without looking at the source, so either runs code nobody reviewed while ruff and mypy
+check the ``.py`` next to it.
+"""
+
+PYCACHE_DIR: Final[str] = canonical_name("__pycache__")
+
 LINT_DIRECTIVE_TOOLS: Final[frozenset[str]] = frozenset({"ruff", "flake8"})
 """Comment prefixes ruff obeys as file-wide or range directives; any such comment counts."""
 
@@ -340,6 +355,7 @@ class ViolationCode(StrEnum):
     STARTUP_HOOK = "startup_hook"
     TOOLCHAIN_CHANGED = "toolchain_changed"
     UNSAFE_SYMLINK = "unsafe_symlink"
+    COMPILED_ARTIFACT = "compiled_artifact"
     FILE_SUPPRESSION = "file_suppression"
     FLOOR_INVALID = "floor_invalid"
     FLOOR_DECREASED = "floor_decreased"
@@ -927,9 +943,9 @@ def find_startup_hooks(root: Path) -> tuple[Violation, ...]:
     return tuple(violations)
 
 
-def parse_index_symlinks(data: bytes) -> tuple[str, ...]:
-    """Return the paths ``git ls-files -s -z`` lists with mode ``120000`` (symlinks), sorted."""
-    paths: set[str] = set()
+def _index_entries(data: bytes) -> list[tuple[bytes, str]]:
+    """Return ``(mode, path)`` for every entry of ``git ls-files -s -z`` output, failing closed."""
+    entries: list[tuple[bytes, str]] = []
     for entry in data.split(b"\x00"):
         if not entry:
             continue
@@ -937,9 +953,38 @@ def parse_index_symlinks(data: bytes) -> tuple[str, ...]:
         fields = meta.split(b" ")
         if not separator or not raw_path or len(fields) != INDEX_META_FIELDS:
             raise GuardInputError("invalid_index", f"malformed index entry {entry[:80]!r}")
-        if fields[0] == SYMLINK_MODE:
-            paths.add(os.fsdecode(raw_path))
-    return tuple(sorted(paths))
+        entries.append((fields[0], os.fsdecode(raw_path)))
+    return entries
+
+
+def parse_index_symlinks(data: bytes) -> tuple[str, ...]:
+    """Return the paths ``git ls-files -s -z`` lists with mode ``120000`` (symlinks), sorted."""
+    return tuple(sorted({path for mode, path in _index_entries(data) if mode == SYMLINK_MODE}))
+
+
+def _is_compiled(path: str) -> bool:
+    folded = canonical_name(path)
+    return PYCACHE_DIR in folded.split("/") or any(
+        folded.endswith(suffix) for suffix in COMPILED_SUFFIXES
+    )
+
+
+def find_compiled_artifacts(data: bytes) -> tuple[Violation, ...]:
+    """Return a violation for every tracked compiled file or ``__pycache__`` entry.
+
+    ``data`` is ``git ls-files -s -z`` output. Only the index counts: Python writes
+    ``__pycache__`` files on its own, so untracked ones on disk stay pruned from the tree
+    walks, and ``verify.sh`` points ``PYTHONPYCACHEPREFIX`` outside the tree so that the gate
+    tools neither read nor write them. Names are compared in canonical form.
+    """
+    return tuple(
+        Violation(
+            code=ViolationCode.COMPILED_ARTIFACT,
+            path=path,
+            detail="tracked compiled file could run instead of the reviewed source",
+        )
+        for path in sorted({path for _, path in _index_entries(data) if _is_compiled(path)})
+    )
 
 
 def _unsafe(path: str, detail: str) -> Violation:
@@ -1256,15 +1301,58 @@ def find_file_suppressions(root: Path, base_tree: Path) -> tuple[Violation, ...]
 # --- JUnit -------------------------------------------------------------------------------------
 
 
+def _declared_encoding(text: str) -> str | None:
+    """Return the ``encoding`` of the XML declaration, casefolded, or ``None`` without one."""
+    if not text.startswith("<?xml"):
+        return None
+    end = text.find("?>")
+    if end == -1:
+        raise GuardInputError("invalid_junit", "unterminated XML declaration")
+    declaration = text[:end]
+    index = declaration.find("encoding")
+    if index == -1:
+        return None
+    index = _skip_space(declaration, index + len("encoding"))
+    if index >= len(declaration) or declaration[index] != "=":
+        raise GuardInputError("invalid_junit", "malformed encoding declaration")
+    index = _skip_space(declaration, index + 1)
+    quote = declaration[index] if index < len(declaration) else ""
+    close = declaration.find(quote, index + 1) if quote in {'"', "'"} else -1
+    if close == -1:
+        raise GuardInputError("invalid_junit", "malformed encoding declaration")
+    return declaration[index + 1 : close].casefold()
+
+
+def _report_text(data: bytes) -> str:
+    """Decode a report as strict UTF-8, the only encoding the DTD check below can read.
+
+    expat detects UTF-16 and UTF-32 from the byte pattern even in text fed as ``str``, so a
+    NUL (every ASCII character in those encodings carries one) or a declaration naming
+    another encoding is rejected before parsing.
+    """
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise GuardInputError("invalid_junit", "report is not valid UTF-8") from exc
+    if "\x00" in text:
+        raise GuardInputError("invalid_junit", "report contains a NUL character")
+    encoding = _declared_encoding(text.removeprefix("\ufeff"))
+    if encoding is not None and encoding not in _UTF8_ENCODINGS:
+        raise GuardInputError("invalid_junit", f"report declares encoding {encoding!r}")
+    return text
+
+
 def _parse_xml(data: bytes) -> ET.Element:
     # The report is written by our own pytest run into a fresh mktemp directory. Documents
     # with a DOCTYPE are rejected outright, so no entity can expand (no XXE, no billion laughs).
-    if b"<!DOCTYPE" in data or b"<!ENTITY" in data:
+    # The check reads the decoded text, the same characters the parser sees.
+    text = _report_text(data)
+    if "<!DOCTYPE" in text or "<!ENTITY" in text:
         raise GuardInputError("invalid_junit", "DOCTYPE or ENTITY declarations are not allowed")
     parser: ET.XMLPullParser[ET.Element] = ET.XMLPullParser(events=("start",))
     root: ET.Element | None = None
     try:
-        parser.feed(data)
+        parser.feed(text)
         parser.close()
         for event in parser.read_events():
             element: object = event[-1]
@@ -1378,11 +1466,13 @@ def run_static(
     head = load_pyproject(_read_bytes(repo / ROOT_PYPROJECT, "pyproject.toml"))
     base_lock = load_lockfile(_read_bytes(base_dir / LOCK_PATH, "BASE uv.lock"))
     head_lock = load_lockfile(_read_bytes(repo / LOCK_PATH, "uv.lock"))
-    tracked = parse_index_symlinks(_read_bytes(index, "git index listing"))
+    index_data = _read_bytes(index, "git index listing")
+    tracked = parse_index_symlinks(index_data)
     violations = [
         *find_shadow_configs(repo),
         *find_startup_hooks(repo),
         *find_unsafe_symlinks(repo, tracked),
+        *find_compiled_artifacts(index_data),
         *find_file_suppressions(repo, base_dir / BASE_TREE_DIR),
         *diff_tool_config(base, head),
         *diff_pinned_config(base, head, now=datetime.now(UTC) if now is None else now),
@@ -1400,9 +1490,16 @@ def run_static(
     return tuple(violations)
 
 
-def run_tests(*, repo: Path, junit: Path, pytest_exit: int) -> tuple[Violation, ...]:
-    """Check the JUnit report and pytest's exit status against the committed floor."""
-    floor = _read_floor(repo / FLOOR_PATH)
+def run_tests(
+    *, repo: Path, junit: Path, pytest_exit: int, floor_file: Path | None = None
+) -> tuple[Violation, ...]:
+    """Check the JUnit report and pytest's exit status against the committed floor.
+
+    ``floor_file`` is the copy of ``tests/TEST_FLOOR`` that ``verify.sh`` took before pytest,
+    so code under test cannot lower the floor it is judged by. Without it the floor is read
+    from ``repo``, which CI's trusted job checked out clean.
+    """
+    floor = _read_floor(repo / FLOOR_PATH if floor_file is None else floor_file)
     if isinstance(floor, Violation):
         return (floor,)
     return check_test_results(parse_junit(junit), pytest_exit=pytest_exit, floor=floor)
@@ -1427,6 +1524,9 @@ def _parser() -> argparse.ArgumentParser:
     tests.add_argument("--repo", type=Path, required=True)
     tests.add_argument("--junit", type=Path, required=True)
     tests.add_argument("--pytest-exit", type=_uint_argument, required=True)
+    tests.add_argument(
+        "--floor", type=Path, help="snapshot of tests/TEST_FLOOR taken before pytest ran"
+    )
     return parser
 
 
@@ -1456,7 +1556,9 @@ def _dispatch(args: argparse.Namespace) -> tuple[Violation, ...]:
         return run_static(
             repo=args.repo, base_dir=args.base_dir, index=args.index, changed=args.changed
         )
-    return run_tests(repo=args.repo, junit=args.junit, pytest_exit=args.pytest_exit)
+    return run_tests(
+        repo=args.repo, junit=args.junit, pytest_exit=args.pytest_exit, floor_file=args.floor
+    )
 
 
 def _report(line: str) -> None:
