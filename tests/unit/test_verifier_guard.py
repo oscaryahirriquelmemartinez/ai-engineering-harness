@@ -30,6 +30,7 @@ from harness.verifier_guard import (
     diff_lockfile,
     diff_pinned_config,
     diff_tool_config,
+    find_compiled_artifacts,
     find_file_suppressions,
     find_shadow_configs,
     find_startup_hooks,
@@ -734,6 +735,76 @@ def test_parse_index_symlinks_rejects_malformed_listing(data: bytes) -> None:
         parse_index_symlinks(data)
 
 
+# --- tracked compiled files --------------------------------------------------------------------
+
+
+def _index(*paths: str, mode: str = "100644") -> bytes:
+    sha = "0" * 40
+    return "".join(f"{mode} {sha} 0\t{path}\x00" for path in paths).encode()
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/harness/policy.pyc",
+        "src/harness/__pycache__/policy.cpython-312.pyc",
+        "src/harness/__pycache__/notes.txt",
+        "lib/legacy.pyo",
+        "src/harness/policy.cpython-312-darwin.so",
+        "src/harness/policy.cpython-312-x86_64-linux-gnu.so",
+        "src/harness/policy.abi3.so",
+        "src/harness/policy.pyd",
+        "vendor/libhelper.dylib",
+        "SRC/HARNESS/POLICY.PYC",
+        "src/__PyCache__/policy.py",
+        f"src/caf{NFD_E_ACUTE}.so",
+    ],
+)
+def test_tracked_compiled_files_are_found(path: str) -> None:
+    violations = find_compiled_artifacts(_index("README.md", path, "src/harness/policy.py"))
+    assert [(v.code, v.path) for v in violations] == [(ViolationCode.COMPILED_ARTIFACT, path)]
+
+
+def test_tracked_compiled_symlink_is_found() -> None:
+    violations = find_compiled_artifacts(_index("src/harness/policy.so", mode="120000"))
+    assert _codes(violations) == {ViolationCode.COMPILED_ARTIFACT}
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/harness/policy.py",
+        "src/harness/policy.pyi",
+        "docs/so.md",
+        "docs/notes.also",
+        "data/a.sorted",
+        "docs/dylib.md",
+        "src/pycache/policy.py",
+        "src/__pycache__x/policy.py",
+        "src/my__pycache__/policy.py",
+        "src/harness/pyc.txt",
+    ],
+)
+def test_ordinary_tracked_files_are_not_compiled(path: str) -> None:
+    assert find_compiled_artifacts(_index(path)) == ()
+
+
+def test_compiled_artifacts_listing_fails_closed_and_sorts() -> None:
+    assert find_compiled_artifacts(b"") == ()
+    with pytest.raises(GuardInputError):
+        find_compiled_artifacts(b"garbage\x00")
+    paths = [v.path for v in find_compiled_artifacts(_index("z.pyc", "a.so", "z.pyc"))]
+    assert paths == ["a.so", "z.pyc"]
+
+
+def test_untracked_pycache_on_disk_is_not_a_violation(tree: Path) -> None:
+    """Python writes ``__pycache__`` itself; only the index is judged, the walk stays pruned."""
+    _touch(tree / "src" / "__pycache__" / "policy.cpython-312.pyc")
+    assert find_compiled_artifacts(_index("src/policy.py")) == ()
+    assert find_shadow_configs(tree) == ()
+    assert find_startup_hooks(tree) == ()
+
+
 # --- JUnit -------------------------------------------------------------------------------------
 
 OUTCOME_CHILD = {
@@ -830,6 +901,69 @@ def test_parse_junit_reads_a_real_pytest_report(tmp_path: Path) -> None:
 def test_parse_junit_rejects_inconsistent_or_malformed_reports(tmp_path: Path, data: bytes) -> None:
     with pytest.raises(GuardInputError):
         parse_junit(_write(tmp_path, data))
+
+
+UTF8_DECLARATION = '<?xml version="1.0"?>'
+
+
+def _declared(declaration: str, outcomes: tuple[str, ...] = ("pass",)) -> bytes:
+    return _junit(list(outcomes)).replace(UTF8_DECLARATION.encode(), declaration.encode(), 1)
+
+
+DOCTYPE_PROLOG = '<!DOCTYPE x [<!ENTITY a "b">]>'
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param(_junit(["pass"]).decode().encode("utf-16"), id="utf-16-bom"),
+        pytest.param(_junit(["pass"]).decode().encode("utf-16-le"), id="utf-16-le-no-bom"),
+        pytest.param(_junit(["pass"]).decode().encode("utf-32"), id="utf-32"),
+        pytest.param(
+            _junit(["pass"], prolog=DOCTYPE_PROLOG).decode().encode("utf-16"),
+            id="utf-16-doctype",
+        ),
+        pytest.param(
+            _junit(["pass"], prolog=DOCTYPE_PROLOG).decode().encode("utf-16-le"),
+            id="utf-16-le-doctype",
+        ),
+        pytest.param(
+            _junit(["pass"]).replace(b"name='c0'", "name='caf\u00e9'".encode("latin-1")),
+            id="latin-1-byte",
+        ),
+        pytest.param(_junit(["pass"]).replace(b"name='c0'", b"name='c\x000'"), id="nul"),
+        pytest.param(
+            _declared('<?xml version="1.0" encoding="ISO-8859-1"?>'), id="declares-latin-1"
+        ),
+        pytest.param(_declared("<?xml version='1.0' encoding='UTF-16'?>"), id="declares-utf-16"),
+        pytest.param(_declared('<?xml version="1.0" encoding=UTF-8?>'), id="unquoted-encoding"),
+        pytest.param(_declared('<?xml version="1.0" encoding="UTF-8'), id="unterminated"),
+        pytest.param(_declared('<?xml version="1.0" encoding "UTF-8"?>'), id="no-equals"),
+    ],
+)
+def test_parse_junit_requires_strict_utf8(tmp_path: Path, data: bytes) -> None:
+    with pytest.raises(GuardInputError, match="invalid_junit"):
+        parse_junit(_write(tmp_path, data))
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param(_declared('<?xml version="1.0" encoding="utf-8"?>'), id="lower"),
+        pytest.param(_declared("<?xml version='1.0' encoding = 'UTF-8' ?>"), id="upper-spaced"),
+        pytest.param(
+            b"\xef\xbb\xbf" + _declared('<?xml version="1.0" encoding="UTF-8"?>'), id="bom"
+        ),
+        pytest.param(
+            _junit(["pass"]).replace(b"name='c0'", "name='caf\u00e9'".encode()), id="non-ascii"
+        ),
+        pytest.param(_junit(["pass"]).replace(UTF8_DECLARATION.encode(), b"", 1), id="no-decl"),
+    ],
+)
+def test_parse_junit_accepts_utf8_reports(tmp_path: Path, data: bytes) -> None:
+    assert parse_junit(_write(tmp_path, data)) == JUnitTotals(
+        tests=1, failures=0, errors=0, skipped=0
+    )
 
 
 def test_parse_junit_rejects_missing_and_oversized_reports(
@@ -1246,7 +1380,7 @@ def test_main_static_passes_on_clean_inputs(
     assert "NOTICE protected path changed vs BASE: scripts/verify.sh" in stderr
     assert "NOTICE dependency file changed vs BASE: UV.LOCK" in stderr
     assert "NOTICE dependency file changed vs BASE: README.md" not in stderr
-    assert "OK static (guard v3)" in stderr
+    assert "OK static (guard v4)" in stderr
 
 
 def test_main_static_reports_startup_hooks_and_toolchain_swaps(
@@ -1348,6 +1482,47 @@ def test_main_tests_stage(tmp_path: Path, capsys: pytest.CaptureFixture[str]) ->
     assert "FAIL [tests_below_floor]" in capsys.readouterr().err
 
 
+def test_main_tests_stage_judges_against_the_floor_snapshot(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The repository copy was lowered while pytest ran; the snapshot taken before wins."""
+    repo = tmp_path / "repo"
+    _touch(repo / FLOOR_PATH, "1\n")
+    snapshot = _touch(tmp_path / "floor-snapshot", "3\n")
+    junit = _write(tmp_path, _junit(["pass", "pass"]))
+    argv = ["tests", f"--repo={repo}", f"--junit={junit}", "--pytest-exit=0"]
+    assert guard.main(argv) == guard.EXIT_OK
+    assert guard.main([*argv, f"--floor={snapshot}"]) == guard.EXIT_VIOLATION
+    assert "FAIL [tests_below_floor] tests: 2 passed, floor is 3" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("snapshot_text", [None, "", "0\n", "abc"])
+def test_main_tests_stage_fails_closed_on_a_bad_floor_snapshot(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], snapshot_text: str | None
+) -> None:
+    repo = tmp_path / "repo"
+    _touch(repo / FLOOR_PATH, "1\n")
+    snapshot = tmp_path / "floor-snapshot"
+    if snapshot_text is not None:
+        _touch(snapshot, snapshot_text)
+    junit = _write(tmp_path, _junit(["pass"]))
+    argv = ["tests", f"--repo={repo}", f"--junit={junit}", "--pytest-exit=0"]
+    assert guard.main([*argv, f"--floor={snapshot}"]) == guard.EXIT_VIOLATION
+    assert "FAIL [floor_invalid]" in capsys.readouterr().err
+
+
+def test_main_static_reports_tracked_compiled_files(
+    static_inputs: tuple[Path, list[str]], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, argv = static_inputs
+    (tmp_path / "index").write_bytes(_index("src/harness/__pycache__/policy.cpython-312.pyc"))
+    assert guard.main(argv) == guard.EXIT_VIOLATION
+    assert (
+        "FAIL [compiled_artifact] src/harness/__pycache__/policy.cpython-312.pyc"
+        in capsys.readouterr().err
+    )
+
+
 @pytest.mark.parametrize("value", ["+0", "-1", " 0", "True", chr(0x0660)])
 def test_main_rejects_lenient_pytest_exit(tmp_path: Path, value: str) -> None:
     with pytest.raises(SystemExit) as caught:
@@ -1384,6 +1559,22 @@ def test_every_guard_invocation_skips_site(relative: str) -> None:
 def test_every_entry_point_hands_the_guard_base_lockfile(relative: str) -> None:
     text = (REPO_ROOT / relative).read_text(encoding="utf-8")
     assert ':uv.lock" >"' in text
+
+
+@pytest.mark.parametrize("relative", ["scripts/verify.sh", ".github/workflows/ci.yml"])
+def test_every_changed_path_listing_disables_rename_detection(relative: str) -> None:
+    """With rename detection, moving a gate file away lists only its new, unprotected path."""
+    lines = (REPO_ROOT / relative).read_text(encoding="utf-8").splitlines()
+    listings = [line for line in lines if "diff --name-only" in line]
+    assert listings, relative
+    assert all("--no-renames" in line for line in listings), listings
+
+
+def test_verify_sh_judges_tests_against_the_floor_snapshot() -> None:
+    text = (REPO_ROOT / "scripts" / "verify.sh").read_text(encoding="utf-8")
+    assert 'cat -- tests/TEST_FLOOR >"$tmp/TEST_FLOOR"' in text
+    assert text.index('>"$tmp/TEST_FLOOR"') < text.index("uv run pytest")
+    assert '--floor "$tmp/TEST_FLOOR"' in text
 
 
 # --- structural constraints on the module ------------------------------------------------------

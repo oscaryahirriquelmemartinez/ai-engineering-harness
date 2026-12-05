@@ -129,7 +129,7 @@ jobs:
             git -C "$repo" cat-file blob "${base}:${path}" >"${trusted}/base/tree/${path}"
           done <"${trusted}/base-tree"
           git -C "$repo" ls-files -s -z >"${trusted}/index"
-          git -C "$repo" diff --name-only -z "$base" HEAD >"${trusted}/changed"
+          git -C "$repo" diff --name-only --no-renames -z "$base" HEAD >"${trusted}/changed"
           python_version="$(git -C "$repo" show "${base}:.python-version")"
           pytest_exit="$(<"${report}/exit-code")"
           cd "$trusted"
