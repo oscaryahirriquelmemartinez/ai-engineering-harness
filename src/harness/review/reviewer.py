@@ -66,6 +66,7 @@ from harness.runner.runner import AgentRunner, RunnerConfig
 from harness.runner.sandbox import Sandbox
 
 __all__ = [
+    "CLAUDE_CONFINEMENT_FLAGS",
     "LOGGER_NAME",
     "IndependentReviewer",
     "ReviewOutcome",
@@ -74,6 +75,14 @@ __all__ = [
 ]
 
 LOGGER_NAME: Final[str] = "harness.review"
+CLAUDE_CONFINEMENT_FLAGS: Final[tuple[str, ...]] = (
+    "--restricted",
+    "--strict-mcp-config",
+    "--setting-sources",
+    "user",
+    "--disable-slash-commands",
+)
+"""Least-privilege flags every ``claude`` review passes (verified against ``claude --help``)."""
 _NO_HOME: Final[Path] = Path("/nonexistent/harness-review-home")
 _STATUS_ARGS: Final[tuple[str, ...]] = ("status", "--porcelain=v1", "-z", "--untracked-files=all")
 
@@ -81,23 +90,31 @@ _STATUS_ARGS: Final[tuple[str, ...]] = ("status", "--porcelain=v1", "-z", "--unt
 def build_reviewer_argv(profile: ReviewerProfile, prompt: str) -> tuple[str, ...]:
     """Return the fixed read-only argv of ``profile`` for ``prompt``.
 
-    ``claude`` runs in ``--permission-mode plan``; ``codex exec`` runs with
-    ``--sandbox read-only``. No other flag can be added by a caller.
+    ``claude`` runs in ``--permission-mode plan`` with the confinement flags of
+    ``CLAUDE_CONFINEMENT_FLAGS``; ``codex exec`` runs with ``--sandbox read-only``. No other
+    flag can be added by a caller.
 
     CLI contract (P3-06):
 
+    - ``claude`` confinement, each flag confirmed in ``claude --help`` (2.1.337):
+      ``--restricted`` (no command-running tools, user/project/local settings files ignored,
+      file tools confined to the working directories), ``--strict-mcp-config`` (with no
+      ``--mcp-config``, no MCP server loads, so a repository ``.mcp.json`` is inert),
+      ``--setting-sources user`` (project and local settings, and so project hooks, are not
+      read; the user source is the empty sandbox home) and ``--disable-slash-commands``
+      (no skills or commands).
     - The ``codex`` argv (``--sandbox read-only --ask-for-approval untrusted``) matches the
-      P3-05 catalog but has not been live-verified against an installed ``codex`` binary.
+      P3-05 catalog but has not been live-verified against an installed ``codex`` binary, and
+      no confinement flag is claimed for it; it stays fail-closed through the catalog.
     - ``profile.max_turns`` is passed to ``claude`` (``--max-turns``) only; it is a no-op
       for ``codex``.
-    - Follow-up hardening (a later P3-05/P3-06 security PR, not this one): ``--restricted``
-      and ``--strict-mcp-config`` for ``claude``, and ``PYTHONDONTWRITEBYTECODE=1`` in the
-      runner environment.
+    - ``PYTHONDONTWRITEBYTECODE=1`` is injected by ``harness.runner.env.build_env``.
     """
     if type(profile) is not ReviewerProfile or type(prompt) is not str:
         raise TypeError("build_reviewer_argv needs a ReviewerProfile and a str prompt")
     if profile.binary is CliBinary.CLAUDE:
         argv = ["claude", "-p", "--permission-mode", "plan", "--output-format", "text"]
+        argv += CLAUDE_CONFINEMENT_FLAGS
         argv += ["--max-turns", str(profile.max_turns)]
         argv += ["--model", profile.model] if profile.model else []
     else:

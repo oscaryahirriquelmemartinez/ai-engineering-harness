@@ -25,6 +25,7 @@ __all__ = [
     "CREDENTIAL_ENV",
     "FIXED_ENV",
     "GIT_HARDENING",
+    "INVARIANT_ENV",
     "PASSTHROUGH_ALLOWED",
     "EnvPolicy",
     "RunPaths",
@@ -76,9 +77,20 @@ FIXED_ENV: Final[MappingProxyType[str, str]] = MappingProxyType(
         "GIT_OPTIONAL_LOCKS": "0",
         "DISABLE_AUTOUPDATER": "1",
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
     }
 )
-"""Variables with the same value in every run."""
+"""Variables with the same value in every run.
+
+``PYTHONDONTWRITEBYTECODE=1`` keeps a Python process inside a worktree (a reviewer running
+``python``) from creating ``__pycache__`` or ``.pyc`` files that would dirty it. It is not in
+``PASSTHROUGH_ALLOWED`` or ``CREDENTIAL_ENV``, and ``build_env`` re-asserts it last, so no
+host value or ``EnvPolicy`` can unset or change it."""
+
+INVARIANT_ENV: Final[MappingProxyType[str, str]] = MappingProxyType(
+    {"PYTHONDONTWRITEBYTECODE": FIXED_ENV["PYTHONDONTWRITEBYTECODE"]}
+)
+"""Variables ``build_env`` writes last, so nothing before it can change them."""
 
 GIT_HARDENING: Final[tuple[tuple[str, str], ...]] = (
     ("core.fsmonitor", "false"),
@@ -216,6 +228,7 @@ def build_env(
         host_value = host_env.get(name)
         if host_value is not None and _usable(host_value):
             env[name] = host_value
+    env.update(INVARIANT_ENV)
     return env
 
 

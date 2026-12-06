@@ -48,11 +48,11 @@ flags (`FlagSpec`: arity, value policy, allowed values, repeatable), operand lim
 operand policy. `argv[0]` must be exactly one of those names: no path, wrapper (`env`,
 `sudo`, `npx`), shell or `.exe`. Anything not declared is denied. A real flag that is
 missing only produces a false `DENY`; adding one is a reviewed change that bumps
-`CATALOG_VERSION`. This ADR describes `CATALOG_VERSION` 1.0.0.
+`CATALOG_VERSION`. This ADR describes `CATALOG_VERSION` 1.1.0 (1.1.0 added the `claude` confinement flags).
 
 | Binary | Allowed | Action |
 |---|---|---|
-| `claude` | `-p`/`--print`, `--model`, `--output-format text\|json\|stream-json`, `--max-turns <1-9999>`, `--permission-mode default\|plan`, one prompt | `invoke_agent_cli` |
+| `claude` | `-p`/`--print`, `--model`, `--output-format text\|json\|stream-json`, `--max-turns <1-9999>`, `--permission-mode default\|plan`, `--restricted`, `--strict-mcp-config`, `--disable-slash-commands`, `--setting-sources user` (each at most once), one prompt | `invoke_agent_cli` |
 | `codex` | `exec` with `-m`/`--model`, `-s`/`--sandbox read-only\|workspace-write`, `-a`/`--ask-for-approval untrusted\|on-request`, `--json`, one prompt | `invoke_agent_cli` |
 | `gemini` | `-p`/`--prompt`, `-m`/`--model`, `--approval-mode default` | `invoke_agent_cli` |
 | `git` | global `-c user.name=…`, `-c user.email=…` (SECURITY.md rule 6), `--no-pager`; `status`, `diff`, `log`, `show` (read), `add`, `commit -m/-a/-q`, `push -n/-d origin <refspec>…` | per subcommand |
@@ -196,6 +196,7 @@ The process environment is built from nothing (`harness.runner.env.build_env`):
 | `LANG`, `LC_ALL`, `TZ`, `TERM`, `NO_COLOR` | `C.UTF-8`, `C.UTF-8`, `UTC`, `dumb`, `1` |
 | `PAGER`, `GIT_PAGER`, `EDITOR`, `VISUAL`, `GIT_EDITOR` | `cat`, `cat`, `false`, `false`, `false` |
 | `DISABLE_AUTOUPDATER`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` | `1`, `1` |
+| `PYTHONDONTWRITEBYTECODE` | `1`, an invariant written last: no host value or policy can change it |
 | Credentials, opt-in, only for their binary | `claude`: `ANTHROPIC_API_KEY`; `codex`: `OPENAI_API_KEY`; `gemini`: `GEMINI_API_KEY`, `GOOGLE_API_KEY` |
 | Passthrough, opt-in | `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` (and lower case), `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS` |
 

@@ -127,6 +127,7 @@ atomic (`mkstemp` in the same directory, mode 0600, `fsync`, `os.replace`).
   model) counts as a model value. `require_distinct_binary` (default `False`) additionally
   refuses the same binary. A violation is `independence_violation`, before anything runs.
 - **Read-only argv, built in code.** `claude -p --permission-mode plan --output-format text
+  --restricted --strict-mcp-config --setting-sources user --disable-slash-commands
   --max-turns N [--model M] <prompt>` or `codex exec --sandbox read-only --ask-for-approval
   untrusted [--model M] <prompt>`. It is issued with `AgentInvocation.issue` at Level 3 under
   the plan lease; the issued argv must equal the built one (`invocation_denied` otherwise).
@@ -189,10 +190,22 @@ severities, rendered as a fenced data block (`render_fix_brief`).
 - Residual risk: the `codex` argv (`--sandbox read-only --ask-for-approval untrusted`) matches
   the P3-05 catalog but has not been live-verified against an installed `codex` binary.
   `profile.max_turns` is passed to `claude` only (`--max-turns`) and is a no-op for `codex`.
-- Follow-up hardening: adding `--restricted` and `--strict-mcp-config` for `claude`, and
-  `PYTHONDONTWRITEBYTECODE=1` in the runner environment, belongs to a follow-up
-  P3-05/P3-06 security PR (it needs changes to the P3-05 catalog and runner env, which this
-  change does not touch).
+- Closed follow-up (hardening, `CATALOG_VERSION` 1.1.0): the `claude` reviewer is confined
+  with four flags, each confirmed in `claude --help` of Claude Code 2.1.337:
+  `--restricted` (removes the command-running tools and `WebFetch`, ignores user, project and
+  local settings files, confines the file tools to the working directories),
+  `--strict-mcp-config` (no `--mcp-config` is ever passed, so no MCP server loads and a
+  repository `.mcp.json` is inert), `--setting-sources user` (project and local settings,
+  and the hooks they define, are not read; the `user` source is the empty confined
+  `CLAUDE_CONFIG_DIR`) and `--disable-slash-commands` (no skills or commands). The catalog
+  allows each exactly once; `--setting-sources` accepts only `user`, and `--settings`,
+  `--mcp-config` and `--add-dir` stay bypass flags. `build_env` also sets
+  `PYTHONDONTWRITEBYTECODE=1` as an invariant, so a Python process in the reviewer's worktree
+  cannot create `__pycache__` or `.pyc` files. The flags were verified against the help text;
+  no real `claude` run is part of the tests (they use fake binaries).
+- Residual risk: `codex` has no confinement flag beyond `--sandbox read-only
+  --ask-for-approval untrusted`, and none is claimed or catalogued, because no `codex` binary
+  was inspected. Any further `codex` flag needs its own verification and catalog change.
 
 ## Alternatives considered
 

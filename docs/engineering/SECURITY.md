@@ -159,8 +159,12 @@ completion, so a compromised or confused reviewer must not be able to approve or
   rejected with an explicit `RejectionReason`. A verdict is never rewritten, and a rejected
   output leaves the review slots pending.
 - The reviewer runs through the P3-05 runner only, in a new session, with a read-only argv
-  built in code (`claude --permission-mode plan`, `codex exec --sandbox read-only`) and a
-  mandatory timeout. `gemini` has no cataloged read-only mode and cannot review in v1. The
+  built in code (`claude --permission-mode plan --restricted --strict-mcp-config
+  --setting-sources user --disable-slash-commands`, `codex exec --sandbox read-only`) and a
+  mandatory timeout. The `claude` flags are confirmed in `claude --help` (2.1.337) and keep
+  repository `.mcp.json`, project hooks and slash commands from running; `codex` has no
+  confinement flag beyond its read-only sandbox and has not been live-verified.
+  `PYTHONDONTWRITEBYTECODE=1` is always set in the child environment. `gemini` has no cataloged read-only mode and cannot review in v1. The
   repository must be clean and at the package HEAD before and after the run, and any change
   in the reviewer's worktree (tracked, untracked or ignored, or a commit) rejects the review.
 - Review records are written atomically with mode 0600 under `evidence/reviews/`; the record
