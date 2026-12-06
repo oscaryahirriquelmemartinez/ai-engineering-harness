@@ -107,6 +107,17 @@ _CLAUDE_SCOPE: Final[OptionScope] = OptionScope(
             value_policy=ValuePolicy.ENUM,
             allowed_values=frozenset({"default", "plan"}),
         ),
+        # Confinement flags, each confirmed in ``claude --help`` (2.1.337). They only remove
+        # capability: none takes a path, so none can name a file outside the sandbox.
+        FlagSpec(name="--restricted"),
+        FlagSpec(name="--strict-mcp-config"),
+        FlagSpec(name="--disable-slash-commands"),
+        FlagSpec(
+            name="--setting-sources",
+            arity=Arity.ONE,
+            value_policy=ValuePolicy.ENUM,
+            allowed_values=frozenset({"user"}),
+        ),
     ),
     bypass=_agent_bypass({}),
     max_positionals=1,

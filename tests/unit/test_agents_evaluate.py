@@ -671,3 +671,64 @@ def test_every_finding_category_is_exercised() -> None:
     for argv in ALL_ARGVS:
         run(argv)
     assert set(FindingCategory) == SEEN_CATEGORIES
+
+
+# ---------------------------------------------------------------- H. claude confinement flags
+
+CONFINEMENT = ["--restricted", "--strict-mcp-config", "--setting-sources", "user"]
+
+
+def test_claude_confinement_flags_are_allowed() -> None:
+    argv = ["claude", "-p", *CONFINEMENT, "--disable-slash-commands", PROMPT]
+    evaluation = run(argv)
+    assert evaluation.verdict is Verdict.ALLOW
+    assert evaluation.findings == ()
+    assert evaluation.argv_for_execution() == tuple(argv)
+    assert run(["claude", "--setting-sources=user", PROMPT]).verdict is Verdict.ALLOW
+
+
+@pytest.mark.parametrize(
+    ("argv", "category"),
+    [
+        # duplicates, in any spelling
+        (["claude", "--restricted", "--restricted", PROMPT], DUPLICATE),
+        (["claude", "--strict-mcp-config", "--strict-mcp-config", PROMPT], DUPLICATE),
+        (["claude", "--disable-slash-commands", "--disable-slash-commands", PROMPT], DUPLICATE),
+        (["claude", "--setting-sources", "user", "--setting-sources", "user", PROMPT], DUPLICATE),
+        (["claude", "--setting-sources=user", "--setting-sources", "user", PROMPT], DUPLICATE),
+        # value-less switches never take a value
+        (["claude", "--restricted=true", PROMPT], MALFORMED),
+        (["claude", "--strict-mcp-config=1", PROMPT], MALFORMED),
+        (["claude", "--disable-slash-commands=yes", PROMPT], MALFORMED),
+        # --setting-sources: exactly "user"; broader or odd sources, paths and no value fail
+        (["claude", "--setting-sources", "project", PROMPT], UNKNOWN_VALUE),
+        (["claude", "--setting-sources", "local", PROMPT], UNKNOWN_VALUE),
+        (["claude", "--setting-sources", "user,project", PROMPT], UNKNOWN_VALUE),
+        (["claude", "--setting-sources", "user,local,project", PROMPT], UNKNOWN_VALUE),
+        (["claude", "--setting-sources", "USER", PROMPT], UNKNOWN_VALUE),
+        (["claude", "--setting-sources", "", PROMPT], UNKNOWN_VALUE),
+        (["claude", "--setting-sources", "../../etc", PROMPT], UNKNOWN_VALUE),
+        (["claude", "--setting-sources", "/etc/claude", PROMPT], UNKNOWN_VALUE),
+        (["claude", "--setting-sources=project", PROMPT], UNKNOWN_VALUE),
+        (["claude", "--setting-sources"], MALFORMED),
+        # the flags that re-open what the confinement closes stay bypasses
+        (["claude", "--settings", "/repo/.claude/settings.json", PROMPT], CONFIG),
+        (["claude", "--strict-mcp-config", "--mcp-config", "/repo/.mcp.json", PROMPT], CONFIG),
+        (["claude", "--restricted", "--add-dir", "/", PROMPT], CONFIG),
+        (["claude", "--restricted", "--permission-mode", "bypassPermissions", PROMPT], APPROVAL),
+        # neighbouring real flags are not allowlisted
+        (["claude", "--bare", PROMPT], UNKNOWN_FLAG),
+        (["claude", "--safe-mode", PROMPT], UNKNOWN_FLAG),
+        (["claude", "--tools", "Bash", PROMPT], UNKNOWN_FLAG),
+        (["claude", "--restrict", PROMPT], UNKNOWN_FLAG),
+        (["claude", "--restricted", "--", "--mcp-config=x"], AFTER_SEPARATOR),
+        # not an allowlisted flag of the other CLIs
+        (["codex", "exec", "--restricted", PROMPT], UNKNOWN_FLAG),
+        (["gemini", "--strict-mcp-config", "-p", PROMPT], UNKNOWN_FLAG),
+        (["git", "status", "--restricted"], UNKNOWN_FLAG),
+    ],
+)
+def test_claude_confinement_flags_fail_closed(argv: list[str], category: FindingCategory) -> None:
+    evaluation = run(argv)
+    assert evaluation.verdict is Verdict.DENY
+    assert category in categories(evaluation)

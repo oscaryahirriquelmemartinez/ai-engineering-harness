@@ -20,6 +20,8 @@ from harness.runner import (
     CREDENTIAL_ENV,
     FIXED_ENV,
     GIT_HARDENING,
+    INVARIANT_ENV,
+    PASSTHROUGH_ALLOWED,
     EnvPolicy,
     LeaseExhaustedError,
     LeaseLimits,
@@ -183,6 +185,55 @@ def test_empty_or_nul_values_are_dropped() -> None:
 def test_env_policy_rejects_uncataloged_input(overrides: dict[str, Any]) -> None:
     with pytest.raises((TypeError, ValueError)):
         policy(**overrides)
+
+
+@pytest.mark.parametrize("binary", [*CliBinary, None])
+@pytest.mark.parametrize("host_value", [None, "", "0", "false", "2", "a\x00b", "1"])
+def test_pythondontwritebytecode_is_always_one(
+    binary: CliBinary | None, host_value: str | None
+) -> None:
+    host = dict(HOST) if host_value is None else {**HOST, "PYTHONDONTWRITEBYTECODE": host_value}
+    env = build_env(binary=binary, paths=PATHS, policy=policy(), host_env=host)
+    assert env["PYTHONDONTWRITEBYTECODE"] == "1"
+    assert FIXED_ENV["PYTHONDONTWRITEBYTECODE"] == "1"
+    assert INVARIANT_ENV == {"PYTHONDONTWRITEBYTECODE": "1"}
+
+
+def test_pythondontwritebytecode_cannot_be_opted_into_or_overridden() -> None:
+    for field in ("passthrough", "credentials"):
+        with pytest.raises(ValueError, match="not allowed"):
+            policy(**{field: frozenset({"PYTHONDONTWRITEBYTECODE"})})
+    assert "PYTHONDONTWRITEBYTECODE" not in PASSTHROUGH_ALLOWED
+    assert all("PYTHONDONTWRITEBYTECODE" not in names for names in CREDENTIAL_ENV.values())
+    with pytest.raises(TypeError):
+        cast(Any, INVARIANT_ENV)["PYTHONDONTWRITEBYTECODE"] = "0"
+    with pytest.raises(TypeError):
+        cast(Any, FIXED_ENV)["PYTHONDONTWRITEBYTECODE"] = "0"
+    with pytest.raises(TypeError):
+        build_env(
+            binary=CliBinary.CLAUDE,
+            paths=PATHS,
+            policy=policy(),
+            host_env=HOST,
+            **cast(Any, {"overrides": {"PYTHONDONTWRITEBYTECODE": "0"}}),
+        )
+
+
+def test_pythondontwritebytecode_wins_even_if_a_name_set_included_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    poisoned = {**CREDENTIAL_ENV, CliBinary.CLAUDE: frozenset({"PYTHONDONTWRITEBYTECODE"})}
+    monkeypatch.setattr("harness.runner.env.CREDENTIAL_ENV", poisoned)
+    bypassed = object.__new__(EnvPolicy)
+    for name, value in (
+        ("search_path", (Path("/usr/bin"),)),
+        ("credentials", frozenset({"PYTHONDONTWRITEBYTECODE"})),
+        ("passthrough", frozenset()),
+    ):
+        object.__setattr__(bypassed, name, value)
+    host = {"PYTHONDONTWRITEBYTECODE": "0"}
+    env = build_env(binary=CliBinary.CLAUDE, paths=PATHS, policy=bypassed, host_env=host)
+    assert env["PYTHONDONTWRITEBYTECODE"] == "1"
 
 
 def test_credential_catalog_is_fixed() -> None:

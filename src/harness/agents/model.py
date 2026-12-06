@@ -39,7 +39,7 @@ __all__ = [
     "most_restrictive",
 ]
 
-CATALOG_VERSION: Final[str] = "1.0.0"
+CATALOG_VERSION: Final[str] = "1.1.0"
 """Version of the allowlists and bypass catalog; bump it whenever a verdict changes."""
 SCHEMA_VERSION: Final[str] = "1"
 """Version of the ``ArgvEvaluation.to_dict()`` shape consumed by structured logs."""
