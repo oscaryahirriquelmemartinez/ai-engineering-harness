@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:review-verdict:1",
+  "title": "Independent reviewer verdict (P3-06)",
+  "description": "Structural contract of the JSON object inside the reviewer's nonce-delimited verdict block. harness.review.parse also enforces key order, lengths, sequential ids, the per-slot rules and the decision table (ADR 0007).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "package_digest",
+    "justification",
+    "spec_compliance",
+    "quality",
+    "findings",
+    "cannot_verify",
+    "decision"
+  ],
+  "properties": {
+    "schema_version": {"const": "1"},
+    "package_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "justification": {"$ref": "#/$defs/text"},
+    "spec_compliance": {"$ref": "#/$defs/assessment"},
+    "quality": {"$ref": "#/$defs/assessment"},
+    "findings": {"type": "array", "maxItems": 200, "items": {"$ref": "#/$defs/finding"}},
+    "cannot_verify": {"type": "array", "maxItems": 100, "items": {"$ref": "#/$defs/unverified"}},
+    "decision": {"enum": ["approve", "edit", "reject", "respond"]}
+  },
+  "$defs": {
+    "text": {"type": "string", "minLength": 1},
+    "slot": {"enum": ["spec_compliance", "quality"]},
+    "assessment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rationale", "verdict"],
+      "properties": {
+        "rationale": {"$ref": "#/$defs/text"},
+        "verdict": {"enum": ["pass", "fail", "not_evaluable"]}
+      }
+    },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "slot",
+        "severity",
+        "category",
+        "constraint_id",
+        "path",
+        "line",
+        "evidence_ref",
+        "message"
+      ],
+      "properties": {
+        "id": {"type": "string", "pattern": "^F[1-9][0-9]{0,2}$"},
+        "slot": {"$ref": "#/$defs/slot"},
+        "severity": {"enum": ["critical", "important", "minor"]},
+        "category": {
+          "enum": [
+            "spec_gap",
+            "defect",
+            "test_gap",
+            "security",
+            "maintainability",
+            "prompt_injection",
+            "other"
+          ]
+        },
+        "constraint_id": {
+          "anyOf": [{"type": "null"}, {"type": "string", "pattern": "^C[1-9][0-9]{0,2}$"}]
+        },
+        "path": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/text"}]},
+        "line": {"anyOf": [{"type": "null"}, {"type": "integer", "minimum": 1}]},
+        "evidence_ref": {
+          "enum": [
+            "constraints",
+            "package",
+            "commits",
+            "diff_stat",
+            "verify",
+            "policy_decisions",
+            "ledger",
+            "missing_evidence",
+            "worktree"
+          ]
+        },
+        "message": {"$ref": "#/$defs/text"}
+      }
+    },
+    "unverified": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["slot", "item", "reason"],
+      "properties": {
+        "slot": {"$ref": "#/$defs/slot"},
+        "item": {"$ref": "#/$defs/text"},
+        "reason": {"$ref": "#/$defs/text"}
+      }
+    }
+  }
+}

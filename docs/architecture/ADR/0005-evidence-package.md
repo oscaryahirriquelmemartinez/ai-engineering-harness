@@ -90,5 +90,7 @@ a pull request: it must not carry secrets, personal data, internal paths or raw 
 - P3-06 receives the package and fills the two review slots. A pending or `not_evaluable`
   slot keeps an entry in `missing_evidence`, so a change with missing evidence is never
   presented as passed.
+  [ADR 0007](0007-independent-reviewer.md) fills them through the public API without changing
+  the schema version.
 - Redaction is pattern-based. An unknown token format with no secret-like key name next to
   it is not caught. Adding a rule is a contract change covered by the redaction tests.
