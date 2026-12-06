@@ -10,6 +10,11 @@ otherwise use to run code, and adds only:
 - network variables from ``PASSTHROUGH_ALLOWED`` that the caller opted into.
 
 Values of both are returned by ``secret_values`` so captured output can be scrubbed of them.
+
+``claude`` accepts two credentials (``CLAUDE_CREDENTIAL_PRECEDENCE``). When a caller opts into
+both, ``build_env`` injects exactly one: ``ANTHROPIC_API_KEY`` if usable, otherwise
+``CLAUDE_CODE_OAUTH_TOKEN``. The process never sees both, and a credential the caller did not
+opt into is never injected as a fallback.
 """
 
 import os
@@ -22,20 +27,23 @@ from typing import Final
 from harness.agents import CliBinary
 
 __all__ = [
+    "CLAUDE_CREDENTIAL_PRECEDENCE",
     "CREDENTIAL_ENV",
     "FIXED_ENV",
     "GIT_HARDENING",
     "INVARIANT_ENV",
     "PASSTHROUGH_ALLOWED",
     "EnvPolicy",
+    "ResolvedCredential",
     "RunPaths",
     "build_env",
+    "resolve_claude_credential",
     "secret_values",
 ]
 
 CREDENTIAL_ENV: Final[MappingProxyType[CliBinary, frozenset[str]]] = MappingProxyType(
     {
-        CliBinary.CLAUDE: frozenset({"ANTHROPIC_API_KEY"}),
+        CliBinary.CLAUDE: frozenset({"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"}),
         CliBinary.CODEX: frozenset({"OPENAI_API_KEY"}),
         CliBinary.GEMINI: frozenset({"GEMINI_API_KEY", "GOOGLE_API_KEY"}),
         CliBinary.GIT: frozenset(),
@@ -43,6 +51,12 @@ CREDENTIAL_ENV: Final[MappingProxyType[CliBinary, frozenset[str]]] = MappingProx
 )
 """The only credential variables each binary may receive, and only when opted into."""
 _ALL_CREDENTIALS: Final[frozenset[str]] = frozenset().union(*CREDENTIAL_ENV.values())
+
+CLAUDE_CREDENTIAL_PRECEDENCE: Final[tuple[str, ...]] = (
+    "ANTHROPIC_API_KEY",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+)
+"""Claude credentials in the order ``build_env`` prefers them: API key, then OAuth token."""
 
 PASSTHROUGH_ALLOWED: Final[frozenset[str]] = frozenset(
     {
@@ -157,6 +171,46 @@ def _usable(value: str | None) -> bool:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ResolvedCredential:
+    """Which Claude credential variable to inject; never holds the secret value itself."""
+
+    env_var: str
+    fallback_available: bool
+
+
+def resolve_claude_credential(
+    host_env: Mapping[str, str],
+    *,
+    allowed: frozenset[str] | None = None,
+    prefer_api_key: bool = True,
+) -> ResolvedCredential | None:
+    """Pick the one Claude credential variable to use, or ``None`` if none is usable.
+
+    Candidates are ``CLAUDE_CREDENTIAL_PRECEDENCE`` (reversed when ``prefer_api_key`` is
+    false), restricted to ``allowed`` when given. A candidate is usable when its host value
+    is a non-empty ``str`` without NUL. ``fallback_available`` tells whether another usable
+    candidate exists. Only names are returned; the secret value is never copied or logged.
+    """
+    if not isinstance(host_env, Mapping):
+        raise TypeError("host_env must be a Mapping")
+    if type(prefer_api_key) is not bool:
+        raise TypeError("prefer_api_key must be a bool")
+    candidates = frozenset(CLAUDE_CREDENTIAL_PRECEDENCE)
+    if allowed is not None:
+        _check_names(allowed, candidates, "allowed")
+        candidates = allowed
+    order = CLAUDE_CREDENTIAL_PRECEDENCE if prefer_api_key else CLAUDE_CREDENTIAL_PRECEDENCE[::-1]
+    usable = [
+        name
+        for name in order
+        if name in candidates and type(value := host_env.get(name)) is str and _usable(value)
+    ]
+    if not usable:
+        return None
+    return ResolvedCredential(env_var=usable[0], fallback_available=len(usable) > 1)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class EnvPolicy:
     """What a run may take from the host: executable search path and opted-in variables.
 
@@ -201,7 +255,14 @@ def build_env(
     if binary is None:
         names: frozenset[str] = frozenset()
     else:
-        names = (policy.credentials & CREDENTIAL_ENV[binary]) | policy.passthrough
+        credentials = policy.credentials & CREDENTIAL_ENV[binary]
+        if binary is CliBinary.CLAUDE:
+            claude_names = credentials & frozenset(CLAUDE_CREDENTIAL_PRECEDENCE)
+            resolved = resolve_claude_credential(host_env, allowed=claude_names)
+            credentials = (credentials - claude_names) | (
+                frozenset() if resolved is None else frozenset({resolved.env_var})
+            )
+        names = credentials | policy.passthrough
 
     home = str(paths.home)
     env = dict(FIXED_ENV)

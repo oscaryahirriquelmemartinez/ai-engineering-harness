@@ -17,6 +17,7 @@ from harness.loop.state import PlanBinding
 from harness.policy import ApprovalLease
 from harness.runner import (
     ALLOWED_CONFIG_KEYS,
+    CLAUDE_CREDENTIAL_PRECEDENCE,
     CREDENTIAL_ENV,
     FIXED_ENV,
     GIT_HARDENING,
@@ -27,6 +28,7 @@ from harness.runner import (
     LeaseLimits,
     LeaseTracker,
     PlanLease,
+    ResolvedCredential,
     RunLimits,
     RunnerError,
     RunPaths,
@@ -36,8 +38,10 @@ from harness.runner import (
     count_tokens,
     redact_output,
     remove_run_root,
+    resolve_claude_credential,
 )
 from harness.runner.capture import write_json_atomic
+from harness.runner.env import secret_values
 from harness.runner.gitconfig import parse_config_list
 from harness.runner.sandbox import MARKER_NAME, RUN_ROOT_PREFIX
 
@@ -234,6 +238,170 @@ def test_pythondontwritebytecode_wins_even_if_a_name_set_included_it(
     host = {"PYTHONDONTWRITEBYTECODE": "0"}
     env = build_env(binary=CliBinary.CLAUDE, paths=PATHS, policy=bypassed, host_env=host)
     assert env["PYTHONDONTWRITEBYTECODE"] == "1"
+
+
+# ------------------------------------------------------------------ claude credential precedence
+
+API = "ANTHROPIC_API_KEY"
+OAUTH = "CLAUDE_CODE_OAUTH_TOKEN"
+BOTH = frozenset({API, OAUTH})
+TOKEN_OCCURRENCES = 2
+CLAUDE_HOST = {API: "sk-ant-api-value-1234567890", OAUTH: "oauth-token-value-1234567890"}
+
+
+def claude_env(host: dict[str, str], credentials: frozenset[str]) -> dict[str, str]:
+    return build_env(
+        binary=CliBinary.CLAUDE,
+        paths=PATHS,
+        policy=policy(credentials=credentials),
+        host_env=host,
+    )
+
+
+def test_precedence_constant_and_catalog() -> None:
+    assert CLAUDE_CREDENTIAL_PRECEDENCE == (API, OAUTH)
+    assert CREDENTIAL_ENV[CliBinary.CLAUDE] == BOTH
+    assert all(OAUTH not in CREDENTIAL_ENV[b] for b in CliBinary if b is not CliBinary.CLAUDE)
+
+
+def test_both_set_and_opted_in_injects_only_the_api_key() -> None:
+    env = claude_env(CLAUDE_HOST, BOTH)
+    assert env[API] == CLAUDE_HOST[API]
+    assert OAUTH not in env
+    assert OAUTH not in json.dumps(env)
+    assert CLAUDE_HOST[OAUTH] not in env.values()
+
+
+@pytest.mark.parametrize("api_value", [None, "", "a\x00b"])
+def test_oauth_token_is_the_fallback_when_the_api_key_is_unusable(api_value: str | None) -> None:
+    host = {OAUTH: CLAUDE_HOST[OAUTH]}
+    if api_value is not None:
+        host[API] = api_value
+    env = claude_env(host, BOTH)
+    assert env[OAUTH] == CLAUDE_HOST[OAUTH]
+    assert API not in env
+
+
+def test_only_the_oauth_token_opted_in_injects_it() -> None:
+    env = claude_env(CLAUDE_HOST, frozenset({OAUTH}))
+    assert env[OAUTH] == CLAUDE_HOST[OAUTH]
+    assert API not in env
+
+
+def test_opting_into_only_the_api_key_never_injects_the_oauth_token() -> None:
+    for host in (CLAUDE_HOST, {OAUTH: CLAUDE_HOST[OAUTH]}, {API: "", OAUTH: CLAUDE_HOST[OAUTH]}):
+        env = claude_env(host, frozenset({API}))
+        assert OAUTH not in env
+        assert CLAUDE_HOST[OAUTH] not in env.values()
+
+
+def test_no_usable_claude_credential_injects_nothing() -> None:
+    env = claude_env({API: "", OAUTH: "x\x00y"}, BOTH)
+    assert API not in env
+    assert OAUTH not in env
+    assert API not in claude_env({}, BOTH)
+
+
+@pytest.mark.parametrize("binary", [CliBinary.CODEX, CliBinary.GEMINI, CliBinary.GIT, None])
+def test_oauth_token_never_reaches_other_binaries(binary: CliBinary | None) -> None:
+    everything = frozenset(CREDENTIAL_ENV[CliBinary.CLAUDE] | {"OPENAI_API_KEY"})
+    host = {**HOST, **CLAUDE_HOST}
+    env = build_env(
+        binary=binary, paths=PATHS, policy=policy(credentials=everything), host_env=host
+    )
+    assert OAUTH not in env
+    assert CLAUDE_HOST[OAUTH] not in env.values()
+
+
+def test_resolve_both_set_prefers_the_api_key() -> None:
+    assert resolve_claude_credential(CLAUDE_HOST) == ResolvedCredential(
+        env_var=API, fallback_available=True
+    )
+
+
+def test_resolve_only_api_key() -> None:
+    result = resolve_claude_credential({API: CLAUDE_HOST[API]})
+    assert result == ResolvedCredential(env_var=API, fallback_available=False)
+
+
+def test_resolve_only_oauth_token() -> None:
+    result = resolve_claude_credential({OAUTH: CLAUDE_HOST[OAUTH]})
+    assert result == ResolvedCredential(env_var=OAUTH, fallback_available=False)
+
+
+def test_resolve_neither_or_unusable() -> None:
+    assert resolve_claude_credential({}) is None
+    assert resolve_claude_credential({API: "", OAUTH: "a\x00b"}) is None
+    assert resolve_claude_credential(CLAUDE_HOST, allowed=frozenset()) is None
+
+
+def test_resolve_prefer_oauth_reverses_the_order() -> None:
+    result = resolve_claude_credential(CLAUDE_HOST, prefer_api_key=False)
+    assert result == ResolvedCredential(env_var=OAUTH, fallback_available=True)
+    only_api = resolve_claude_credential({API: CLAUDE_HOST[API]}, prefer_api_key=False)
+    assert only_api == ResolvedCredential(env_var=API, fallback_available=False)
+
+
+def test_resolve_allowed_subset_limits_candidates() -> None:
+    assert resolve_claude_credential(CLAUDE_HOST, allowed=frozenset({OAUTH})) == (
+        ResolvedCredential(env_var=OAUTH, fallback_available=False)
+    )
+    assert resolve_claude_credential({OAUTH: CLAUDE_HOST[OAUTH]}, allowed=frozenset({API})) is None
+
+
+def test_resolve_never_exposes_the_secret() -> None:
+    result = resolve_claude_credential(CLAUDE_HOST)
+    assert result is not None
+    assert not any(value in repr(result) for value in CLAUDE_HOST.values())
+    with pytest.raises(AttributeError):
+        cast(Any, result).env_var = OAUTH
+
+
+@pytest.mark.parametrize(
+    ("host", "kwargs", "error"),
+    [
+        (["ANTHROPIC_API_KEY"], {}, TypeError),
+        (None, {}, TypeError),
+        ({}, {"allowed": {API}}, TypeError),
+        ({}, {"allowed": frozenset({1})}, TypeError),
+        ({}, {"allowed": frozenset({"OPENAI_API_KEY"})}, ValueError),
+        ({}, {"prefer_api_key": 1}, TypeError),
+        ({}, {"prefer_api_key": None}, TypeError),
+    ],
+)
+def test_resolve_rejects_invalid_arguments(
+    host: Any, kwargs: dict[str, Any], error: type[Exception]
+) -> None:
+    with pytest.raises(error):
+        resolve_claude_credential(host, **kwargs)
+
+
+def test_resolve_treats_non_string_host_values_as_unusable() -> None:
+    host = cast(Any, {API: 123, OAUTH: CLAUDE_HOST[OAUTH]})
+    assert resolve_claude_credential(host) == ResolvedCredential(
+        env_var=OAUTH, fallback_available=False
+    )
+
+
+def test_injected_oauth_token_is_scrubbed_from_output() -> None:
+    env = claude_env({OAUTH: CLAUDE_HOST[OAUTH]}, BOTH)
+    secrets = secret_values(env, BOTH | frozenset({"OPENAI_API_KEY"}))
+    assert secrets == (CLAUDE_HOST[OAUTH],)
+    token = CLAUDE_HOST[OAUTH]
+    raw = ("out " + " and again ".join([token] * TOKEN_OCCURRENCES) + "\n").encode()
+    text, _, counts = redact_output(
+        raw,
+        secrets=secrets,
+        repo_root=Path("/work/trees/repo"),
+        run_root=Path("/runs/harness-run-x"),
+    )
+    assert token not in text
+    assert counts.secret == TOKEN_OCCURRENCES
+
+
+def test_unselected_credential_is_not_a_secret_of_the_run() -> None:
+    env = claude_env(CLAUDE_HOST, BOTH)
+    assert secret_values(env, BOTH) == (CLAUDE_HOST[API],)
 
 
 def test_credential_catalog_is_fixed() -> None:

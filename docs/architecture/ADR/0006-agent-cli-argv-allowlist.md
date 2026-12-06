@@ -197,13 +197,26 @@ The process environment is built from nothing (`harness.runner.env.build_env`):
 | `PAGER`, `GIT_PAGER`, `EDITOR`, `VISUAL`, `GIT_EDITOR` | `cat`, `cat`, `false`, `false`, `false` |
 | `DISABLE_AUTOUPDATER`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` | `1`, `1` |
 | `PYTHONDONTWRITEBYTECODE` | `1`, an invariant written last: no host value or policy can change it |
-| Credentials, opt-in, only for their binary | `claude`: `ANTHROPIC_API_KEY`; `codex`: `OPENAI_API_KEY`; `gemini`: `GEMINI_API_KEY`, `GOOGLE_API_KEY` |
+| Credentials, opt-in, only for their binary | `claude`: `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` (at most one is injected, see below); `codex`: `OPENAI_API_KEY`; `gemini`: `GEMINI_API_KEY`, `GOOGLE_API_KEY` |
 | Passthrough, opt-in | `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` (and lower case), `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS` |
 
 Nothing else of the host environment is read, so `~/.codex/config.toml`,
 `~/.claude/settings.json`, `~/.gemini/settings.json`, `~/.gitconfig`, `SSH_AUTH_SOCK`,
 `GIT_CONFIG_PARAMETERS`, `GIT_DIR`, loader variables and unrelated tokens never reach the
 process. The runner's own git commands get the same environment without credentials.
+
+`claude` has two cataloged credentials with an exclusive precedence,
+`CLAUDE_CREDENTIAL_PRECEDENCE = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")`. Each is
+opt-in through `EnvPolicy.credentials`. When the caller opted into both, `build_env` injects
+only the first one whose host value is usable (non-empty, no NUL), so an absent, empty or
+NUL `ANTHROPIC_API_KEY` falls back to `CLAUDE_CODE_OAUTH_TOKEN`, and the process never
+receives both. Opting into only `ANTHROPIC_API_KEY` never injects the OAuth token, even if the
+host has it set: the fallback exists only for what the caller opted into. The pure function
+`resolve_claude_credential` returns the chosen variable name and whether a fallback exists
+(`ResolvedCredential`), never the secret value. `CLAUDE_CODE_OAUTH_TOKEN` is never given to
+`codex`, `gemini`, `git` or the runner's own git commands. Because `secret_values` reads the
+injected environment, the injected token is scrubbed from captured output like any other
+credential.
 
 ### 10. Repository configuration preflight
 
