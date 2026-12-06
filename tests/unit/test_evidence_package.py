@@ -340,7 +340,7 @@ def _set(path: tuple[Any, ...], value: object) -> Any:
         (_set(("ledger", "steps"), []), "minItems|at least"),
         (_set(("ledger", "attempts", 0, "iteration"), 2), "P3-03 ledger"),
         (_set(("redactions", "secret"), -1), ">= 0"),
-        (_set(("schema_version",), "2"), "must equal"),
+        (_set(("schema_version",), "1"), "must equal"),
         (_set(("unexpected",), 1), "unknown keys"),
         (_set(("commits", 0, "subject"), "leak " + "ghp_" + "Z" * 36), "unredacted"),
         (_set(("diff_stat", "files", 0, "added"), True), "anyOf"),

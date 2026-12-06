@@ -23,11 +23,11 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Final
+from typing import Any, Final, cast, get_args
 
 from harness.actions import Action
 from harness.autonomy import AutonomyLevel
-from harness.policy import Decision, PolicyRule, Verdict, evaluate
+from harness.policy import ApprovalSource, Decision, PolicyRule, Verdict, evaluate
 
 __all__ = [
     "DEFAULT_STOP_FILENAME",
@@ -93,7 +93,7 @@ _ATTEMPT_KEYS: Final[frozenset[str]] = frozenset(
 _LEDGER_KEYS: Final[frozenset[str]] = frozenset(
     {"schema_version", "binding", "status", "created_at", "updated_at", "steps", "attempts"}
 )
-_DECISION_KEYS: Final[frozenset[str]] = frozenset(
+_LEGACY_DECISION_KEYS: Final[frozenset[str]] = frozenset(
     {
         "action",
         "verdict",
@@ -109,6 +109,8 @@ _DECISION_KEYS: Final[frozenset[str]] = frozenset(
         "schema_version",
     }
 )
+_DECISION_KEYS: Final[frozenset[str]] = _LEGACY_DECISION_KEYS | {"approval_source", "lease_id"}
+_LEGACY_DECISION_SCHEMA: Final[str] = "1"
 
 
 class LedgerError(Exception):
@@ -270,9 +272,13 @@ def decision_from_dict(raw: object) -> Decision:
     """Rebuild a P3-01 ``Decision`` from its ``to_dict()`` form, failing closed.
 
     The receipt must carry exactly the ``Decision.to_dict()`` keys, satisfy every ``Decision``
-    invariant, and serialize back to exactly ``raw``; anything else is corruption.
+    invariant, and serialize back to exactly ``raw``; anything else is corruption. A receipt
+    of decision schema ``"1"`` (written before plan-level leases existed) carries neither
+    ``approval_source`` nor ``lease_id``; its source is derived (``"human"`` exactly for an
+    allowed Level 3 action) and it must still round-trip on its own keys.
     """
-    data = _require_keys(raw, "decision", _DECISION_KEYS)
+    legacy = type(raw) is dict and raw.get("schema_version") == _LEGACY_DECISION_SCHEMA
+    data = _require_keys(raw, "decision", _LEGACY_DECISION_KEYS if legacy else _DECISION_KEYS)
     for level_key in ("granted_level", "required_level"):
         # ``True == 1`` and ``1.0 == 1``: pin the exact type before the round-trip comparison.
         if data[level_key] is not None and type(data[level_key]) is not int:
@@ -293,14 +299,36 @@ def decision_from_dict(raw: object) -> Decision:
             ),
             human_approved=_require_bool(data["human_approved"], "decision.human_approved"),
             rule=_parse_rule(data["rule"]),
+            approval_source=_legacy_source(data) if legacy else _parse_source(data),
+            lease_id=None
+            if legacy
+            else _require_optional_non_empty_str(data["lease_id"], "decision.lease_id"),
             policy_version=_require_str(data["policy_version"], "decision.policy_version"),
             schema_version=_require_str(data["schema_version"], "decision.schema_version"),
         )
     except (TypeError, ValueError) as exc:
         raise LedgerCorruptionError(f"invalid policy decision receipt: {exc}") from exc
-    if decision.to_dict() != data:
+    canonical = decision.to_dict()
+    if legacy:
+        canonical = {key: value for key, value in canonical.items() if key in data}
+    if canonical != data:
         raise LedgerCorruptionError("policy decision receipt is not canonical")
     return decision
+
+
+def _parse_source(data: dict[str, object]) -> ApprovalSource:
+    value = data["approval_source"]
+    for source in get_args(ApprovalSource):
+        if value == source and type(value) is str:
+            return cast(ApprovalSource, source)
+    raise LedgerCorruptionError(f"unknown decision.approval_source: {value!r}")
+
+
+def _legacy_source(data: dict[str, object]) -> ApprovalSource:
+    """Schema 1 receipts predate leases: only human approval could satisfy rule 3."""
+    level_3 = data["required_level"] == int(AutonomyLevel.EXTERNAL_SIDE_EFFECTS)
+    allowed = data["rule"] == "allow"
+    return "human" if allowed and level_3 and data["human_approved"] is True else "none"
 
 
 def authorize_loop_action(

@@ -113,6 +113,36 @@ case variants, abbreviations, operands after `--`) into its forbidden action:
 an evaluation never contains an argument value. The argv is only ever executed as a list,
 never through a shell.
 
+## Agent CLI runner and plan lease (P3-05b)
+
+`harness.runner.AgentRunner` ([ADR 0006](../architecture/ADR/0006-agent-cli-argv-allowlist.md)
+part 2) is the only path from an argv to an agent process:
+
+- It accepts only a sealed `AgentInvocation` issued after an `ALLOW` from `evaluate_argv`,
+  and evaluates the argv again just before running it. Raw lists, strings and receipts are
+  rejected; there is no shell.
+- Level 3 approval comes from explicit human approval or a bounded plan-level
+  `ApprovalLease` (plan id and digest, Level 3 actions only, at most 7 days). A lease can
+  only satisfy rule 3 of `evaluate()`: forbidden actions (`use_bypass_flags`, `push_main`,
+  `delete_main`, `skip_hooks`, `force_push`, ...) and the granted ceiling never consult it.
+  Each receipt records `approval_source` and `lease_id`. Invocation, token and wall-time
+  limits are reserved before a run and persisted.
+- The environment is an explicit allowlist: `HOME`, `XDG_*` and `TMPDIR` point into a
+  per-run directory, system and global git configuration are disabled, git settings that
+  run programs are forced off, and only the cataloged API key of the binary being run (if
+  opted in) and opted-in proxy or CA variables are passed. Host agent and git configuration
+  files are therefore never read.
+- Repository git configuration outside a fixed allowlist (`core.fsmonitor`,
+  `core.sshCommand`, `alias.*`, `include.*`, a `core.hooksPath` other than `.githooks`, ...)
+  and tracked agent configuration files reject the run before anything is created.
+- Every run uses a detached worktree (no branch) in a 0700 run root. The process runs in
+  its own process group with a mandatory timeout; the group receives `SIGTERM`, then
+  `SIGKILL`. The run root is removed in `finally` after symlink, containment and marker
+  checks, and the worktree entry is pruned; `--force` is never used.
+- Output is scrubbed of every credential value passed, redacted by the P3-04 `Redactor` and
+  truncated; a run record that still holds a redactable string cannot be created. Records are
+  written with mode 0600; log lines carry no output and no argument value.
+
 ## Skill and manifest contract (P3-07)
 
 The skill and manifest contract ([ADR 0008](../architecture/ADR/0008-skill-manifest-contract.md))

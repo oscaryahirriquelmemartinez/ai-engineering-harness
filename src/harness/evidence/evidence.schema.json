@@ -20,7 +20,7 @@
     "package_digest"
   ],
   "properties": {
-    "schema_version": {"const": "1"},
+    "schema_version": {"const": "2"},
     "base_sha": {"$ref": "#/$defs/sha"},
     "head_sha": {"$ref": "#/$defs/sha"},
     "commits": {"type": "array", "items": {"$ref": "#/$defs/commit"}},
@@ -112,6 +112,8 @@
         "rule",
         "reason",
         "missing_requirements",
+        "approval_source",
+        "lease_id",
         "policy_version",
         "schema_version"
       ],
@@ -128,6 +130,8 @@
         },
         "reason": {"$ref": "#/$defs/text"},
         "missing_requirements": {"type": "array", "items": {"$ref": "#/$defs/text"}},
+        "approval_source": {"enum": ["none", "human", "lease"]},
+        "lease_id": {"type": ["string", "null"]},
         "policy_version": {"$ref": "#/$defs/text"},
         "schema_version": {"$ref": "#/$defs/text"}
       }

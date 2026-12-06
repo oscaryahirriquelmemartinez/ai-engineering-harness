@@ -14,7 +14,7 @@ from harness.actions import Action
 from harness.agents.model import ArgvEvaluation, ArgvRule, action_order, most_restrictive
 from harness.agents.parser import parse_argv
 from harness.autonomy import AutonomyLevel
-from harness.policy import Verdict, evaluate
+from harness.policy import LeaseContext, Verdict, evaluate
 
 __all__ = ["MAX_ARGV_TOKENS", "MAX_TOKEN_CHARS", "evaluate_argv"]
 
@@ -60,12 +60,16 @@ def _encodes(token: str) -> bool:
     return True
 
 
-def _input_problems(argv: object, granted: object, human_approved: object) -> tuple[str, ...]:
+def _input_problems(
+    argv: object, granted: object, human_approved: object, lease: object
+) -> tuple[str, ...]:
     problems = list(_argv_problems(argv))
     if type(granted) is not AutonomyLevel:
         problems.append(f"granted must be AutonomyLevel, got {type(granted).__name__}")
     if type(human_approved) is not bool:
         problems.append(f"human_approved must be bool, got {type(human_approved).__name__}")
+    if lease is not None and type(lease) is not LeaseContext:
+        problems.append(f"lease must be LeaseContext or None, got {type(lease).__name__}")
     return tuple(problems)
 
 
@@ -85,12 +89,17 @@ def _denied(
 
 
 def _evaluate(
-    argv: tuple[str, ...], granted: AutonomyLevel, human_approved: bool
+    argv: tuple[str, ...],
+    granted: AutonomyLevel,
+    human_approved: bool,
+    lease: LeaseContext | None,
 ) -> ArgvEvaluation:
     parsed = parse_argv(argv)
     derived = {*parsed.actions, *(f.action for f in parsed.findings if f.action is not None)}
     actions: tuple[Action, ...] = tuple(sorted(derived, key=action_order))
-    decisions = tuple(evaluate(a, granted, human_approved=human_approved) for a in actions)
+    decisions = tuple(
+        evaluate(a, granted, human_approved=human_approved, lease=lease) for a in actions
+    )
     categories = sorted({f.category.value for f in parsed.findings if f.structural})
     rule: ArgvRule
     if parsed.binary is None:
@@ -121,20 +130,25 @@ def _evaluate(
 
 
 def evaluate_argv(
-    argv: Sequence[str], granted: AutonomyLevel, *, human_approved: bool = False
+    argv: Sequence[str],
+    granted: AutonomyLevel,
+    *,
+    human_approved: bool = False,
+    lease: LeaseContext | None = None,
 ) -> ArgvEvaluation:
     """Classify ``argv`` and decide whether it may run at ``granted``, failing closed.
 
     ``argv`` must be a ``list`` or ``tuple`` of ``str``; a plain string is denied, never
-    split. Human approval can only satisfy a Level 3 ``REQUIRE_APPROVAL``; it never
-    unlocks a finding. Never raises: bad input yields ``rule="invalid_input"`` and any
-    internal failure ``rule="internal_error"``, both ``Verdict.DENY``.
+    split. Human approval, or a covering plan-level ``lease``, can only satisfy a Level 3
+    ``REQUIRE_APPROVAL``; neither ever unlocks a finding. Never raises: bad input yields
+    ``rule="invalid_input"`` and any internal failure ``rule="internal_error"``, both
+    ``Verdict.DENY``.
     """
     try:
-        problems = _input_problems(argv, granted, human_approved)
+        problems = _input_problems(argv, granted, human_approved, lease)
         if problems:
             return _denied("invalid_input", "; ".join(problems), argv, granted, human_approved)
-        return _evaluate(tuple(argv), granted, human_approved)
+        return _evaluate(tuple(argv), granted, human_approved, lease)
     except Exception as exc:
         reason = f"internal classifier error: {type(exc).__name__}"
         return _denied("internal_error", reason, argv, granted, human_approved)

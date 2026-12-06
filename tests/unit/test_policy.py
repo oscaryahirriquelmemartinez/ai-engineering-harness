@@ -495,6 +495,8 @@ def test_decision_serializes_to_json(rule: str, monkeypatch: pytest.MonkeyPatch)
         "rule",
         "reason",
         "missing_requirements",
+        "approval_source",
+        "lease_id",
         "policy_version",
         "schema_version",
     }
@@ -513,6 +515,8 @@ def test_to_dict_uses_names_and_levels() -> None:
         "rule": "allow",
         "reason": "deploy is within granted level EXTERNAL_SIDE_EFFECTS with human approval",
         "missing_requirements": [],
+        "approval_source": "human",
+        "lease_id": None,
         "policy_version": POLICY_VERSION,
         "schema_version": SCHEMA_VERSION,
     }

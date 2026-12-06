@@ -4,8 +4,8 @@
 |---|---|
 | BASE | `1111111111111111111111111111111111111111` |
 | HEAD | `bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb` |
-| Schema | `1` |
-| Digest | `sha256:2083602ca1c0089c87e9b071c30eeed7c4990fac7d6e27034abe0f983d9560dd` |
+| Schema | `2` |
+| Digest | `sha256:bf65d00a703bf3fda6265476ebbf9ba4d3a35cbcb478486143dc192bd1dea79d` |
 | Redactions | secret 1, email 1, path 2, traceback 1 |
 
 ### Missing evidence (2)
