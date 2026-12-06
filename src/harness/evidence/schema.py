@@ -38,7 +38,7 @@ __all__ = [
     "validate",
 ]
 
-EVIDENCE_SCHEMA_VERSION: Final[str] = "1"
+EVIDENCE_SCHEMA_VERSION: Final[str] = "2"
 """``schema_version`` of every evidence package this module writes and accepts."""
 SCHEMA_RESOURCE: Final[str] = "evidence.schema.json"
 """Name of the committed JSON Schema inside the ``harness.evidence`` package."""

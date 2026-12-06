@@ -43,30 +43,34 @@
         "policy_decisions": [
           {
             "action": "read_repository",
+            "approval_source": "none",
             "granted": "EXECUTE_LOCAL",
             "granted_level": 2,
             "human_approved": false,
+            "lease_id": null,
             "missing_requirements": [],
-            "policy_version": "1.0.0",
+            "policy_version": "1.1.0",
             "reason": "read_repository is within granted level EXECUTE_LOCAL",
             "required": "READ_ONLY",
             "required_level": 0,
             "rule": "allow",
-            "schema_version": "1",
+            "schema_version": "2",
             "verdict": "allow"
           },
           {
             "action": "edit_files",
+            "approval_source": "none",
             "granted": "EXECUTE_LOCAL",
             "granted_level": 2,
             "human_approved": false,
+            "lease_id": null,
             "missing_requirements": [],
-            "policy_version": "1.0.0",
+            "policy_version": "1.1.0",
             "reason": "edit_files is within granted level EXECUTE_LOCAL",
             "required": "EXECUTE_LOCAL",
             "required_level": 2,
             "rule": "allow",
-            "schema_version": "1",
+            "schema_version": "2",
             "verdict": "allow"
           }
         ],
@@ -110,48 +114,54 @@
       "reason": "reviewer verdict pending"
     }
   ],
-  "package_digest": "sha256:2083602ca1c0089c87e9b071c30eeed7c4990fac7d6e27034abe0f983d9560dd",
+  "package_digest": "sha256:bf65d00a703bf3fda6265476ebbf9ba4d3a35cbcb478486143dc192bd1dea79d",
   "policy_decisions": [
     {
       "action": "read_repository",
+      "approval_source": "none",
       "granted": "EXECUTE_LOCAL",
       "granted_level": 2,
       "human_approved": false,
+      "lease_id": null,
       "missing_requirements": [],
-      "policy_version": "1.0.0",
+      "policy_version": "1.1.0",
       "reason": "read_repository is within granted level EXECUTE_LOCAL",
       "required": "READ_ONLY",
       "required_level": 0,
       "rule": "allow",
-      "schema_version": "1",
+      "schema_version": "2",
       "verdict": "allow"
     },
     {
       "action": "edit_files",
+      "approval_source": "none",
       "granted": "EXECUTE_LOCAL",
       "granted_level": 2,
       "human_approved": false,
+      "lease_id": null,
       "missing_requirements": [],
-      "policy_version": "1.0.0",
+      "policy_version": "1.1.0",
       "reason": "edit_files is within granted level EXECUTE_LOCAL",
       "required": "EXECUTE_LOCAL",
       "required_level": 2,
       "rule": "allow",
-      "schema_version": "1",
+      "schema_version": "2",
       "verdict": "allow"
     },
     {
       "action": "run_local_tooling",
+      "approval_source": "none",
       "granted": "EXECUTE_LOCAL",
       "granted_level": 2,
       "human_approved": false,
+      "lease_id": null,
       "missing_requirements": [],
-      "policy_version": "1.0.0",
+      "policy_version": "1.1.0",
       "reason": "run_local_tooling is within granted level EXECUTE_LOCAL",
       "required": "EXECUTE_LOCAL",
       "required_level": 2,
       "rule": "allow",
-      "schema_version": "1",
+      "schema_version": "2",
       "verdict": "allow"
     }
   ],
@@ -177,7 +187,7 @@
       "verdict": null
     }
   ],
-  "schema_version": "1",
+  "schema_version": "2",
   "verify": {
     "command": "scripts/verify.sh",
     "exit_code": 0,
