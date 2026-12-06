@@ -82,7 +82,9 @@ from the explanation alone.
    so a lease cannot unlock a forbidden action or exceed the granted level. Adding it is
    reserved for the P3-05 ADR. It would extend `evaluate` with an optional keyword argument
    and report unmet lease limits through `missing_requirements`. P3-01 deliberately does not
-   implement it.
+   implement it. **Implemented in P3-05b** ([ADR 0006](0006-agent-cli-argv-allowlist.md)
+   part 2, point 8): `evaluate(..., lease=LeaseContext(...))`, `POLICY_VERSION` 1.1.0,
+   `Decision` schema 2 with `approval_source` and `lease_id`.
 7. **In-process trust boundary.** `policy.py` snapshots `FORBIDDEN` and `REQUIRED_LEVEL` into
    private immutable copies at import, so rebinding `harness.actions.FORBIDDEN` or
    `REQUIRED_LEVEL` later cannot change a decision. This guards against accidental mutation,

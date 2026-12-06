@@ -36,6 +36,7 @@ GitHub Actions (ci.yml, SHA-pinned, contents: read; trusted guard copy from main
 | `src/harness/loop/` | Level 2 loop controller with persistent ledger and pure circuit breaker ([ADR 0004](ADR/0004-loop-controller.md)) |
 | `src/harness/evidence/` | Deterministic, redacted, schema-validated evidence package per change ([ADR 0005](ADR/0005-evidence-package.md)) |
 | `src/harness/agents/` | Pure, stdlib-only argv allowlist and bypass-flag classifier for `claude`, `codex`, `gemini` and `git`; every derived action goes through `evaluate()` ([ADR 0006](ADR/0006-agent-cli-argv-allowlist.md)) |
+| `src/harness/runner/` | Agent CLI runner: accepts only a sealed `AgentInvocation`, plan lease, allowlisted environment, repository config preflight, detached worktree per run, process-group timeout, redacted `AgentRunRecord` ([ADR 0006](ADR/0006-agent-cli-argv-allowlist.md) part 2) |
 | `src/harness/skills/` | Pure, stdlib-only skill and manifest contract: strict frontmatter parser, layout and budget checks, content scanner, manifest validator; `__init__.py` is the only I/O ([ADR 0008](ADR/0008-skill-manifest-contract.md)) |
 | `tests/TEST_FLOOR` | Committed minimum number of passing tests; may only rise |
 | `tests/unit/` | Unit tests for the package |
@@ -71,7 +72,8 @@ Action ──> required_level() ──> evaluate(action, granted, human_approved
 - `harness.loop` (P3-03) is the first runtime consumer: it calls `evaluate()` at Level 2,
   without approval, before every read, write and dispatch. `harness.agents` (P3-05 part 1)
   is the second: it maps each CLI argv to actions and evaluates every one of them. The
-  P3-05 runner (part 2) will execute only argv it allowed.
+  P3-05 runner (`harness.runner`) executes only argv it allowed, re-evaluated at execution
+  time; a plan-level `ApprovalLease` may satisfy rule 3 only.
 - `.githooks/pre-push` enforces the `main` rules independently in Bash. Tests keep the two in
   parity (ADR 0002).
 
@@ -181,6 +183,18 @@ evaluate_argv(argv, granted, *, human_approved)          (pure; never raises, ne
   `git push -n` (dry run) differ; `--flag=value`, `--flag value` and short clusters are
   equivalent; anything not declared is denied (ADR 0006).
 
+```
+AgentInvocation.issue(argv, granted, lease=LeaseContext)   (pure; ALLOW only, sealed)
+AgentRunner.run(invocation, limits=RunLimits, lease=PlanLease)
+  revalidate (fresh clock) ──> v1 scope: agent CLI, invoke_agent_cli only
+  ──> evaluate(destructive_local_operation, lease) for cleanup ──> resolve executables
+  ──> preflight repo git config + tracked agent config ──> LeaseTracker.reserve
+  ──> Sandbox.create (run_root 0700, marker, confined HOME/TMPDIR, worktree --detach)
+  ──> run_confined (argv list, new session, timeout, SIGTERM -> SIGKILL, output cap)
+  finally: Sandbox.cleanup (safe removal, worktree prune) ──> LeaseTracker.settle
+  ──> AgentRunRecord (redacted, find_unredacted == ()) ──> evidence/agent-runs/<id>.json
+```
+
 ## Extension points
 
 - New packages live under `src/` and are added to mypy `files` and ruff `src`.
@@ -189,5 +203,5 @@ evaluate_argv(argv, granted, *, human_approved)          (pure; never raises, ne
 - New decisions are recorded as ADRs under `docs/architecture/ADR/`.
 - New actions are added to `harness.actions` together with their `SECURITY.md` statement and
   the parity table in `tests/unit/test_actions.py`.
-- Bounded plan-level approval leases (P3-05) may only satisfy rule 3 of `evaluate()` (ADR
-  0002).
+- Bounded plan-level approval leases (P3-05b) satisfy only rule 3 of `evaluate()` (ADR
+  0002 point 6, ADR 0006 point 8).
