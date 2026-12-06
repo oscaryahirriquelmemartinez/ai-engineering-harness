@@ -37,6 +37,7 @@ GitHub Actions (ci.yml, SHA-pinned, contents: read; trusted guard copy from main
 | `src/harness/evidence/` | Deterministic, redacted, schema-validated evidence package per change ([ADR 0005](ADR/0005-evidence-package.md)) |
 | `src/harness/agents/` | Pure, stdlib-only argv allowlist and bypass-flag classifier for `claude`, `codex`, `gemini` and `git`; every derived action goes through `evaluate()` ([ADR 0006](ADR/0006-agent-cli-argv-allowlist.md)) |
 | `src/harness/runner/` | Agent CLI runner: accepts only a sealed `AgentInvocation`, plan lease, allowlisted environment, repository config preflight, detached worktree per run, process-group timeout, redacted `AgentRunRecord` ([ADR 0006](ADR/0006-agent-cli-argv-allowlist.md) part 2) |
+| `src/harness/review/` | Independent reviewer: `ReviewRequest` (package plus binding constraints only), nonce-fenced prompt, strict fail-closed `ReviewVerdict` parser, slot filling for evidence schema v2, `ReviewRecord`, `IndependentReviewer` over `AgentRunner`, `ReviewGatedStepExecutor` with a capped fix loop ([ADR 0007](ADR/0007-independent-reviewer.md)) |
 | `src/harness/skills/` | Pure, stdlib-only skill and manifest contract: strict frontmatter parser, layout and budget checks, content scanner, manifest validator; `__init__.py` is the only I/O ([ADR 0008](ADR/0008-skill-manifest-contract.md)) |
 | `tests/TEST_FLOOR` | Committed minimum number of passing tests; may only rise |
 | `tests/unit/` | Unit tests for the package |
@@ -194,6 +195,28 @@ AgentRunner.run(invocation, limits=RunLimits, lease=PlanLease)
   finally: Sandbox.cleanup (safe removal, worktree prune) ──> LeaseTracker.settle
   ──> AgentRunRecord (redacted, find_unredacted == ()) ──> evidence/agent-runs/<id>.json
 ```
+
+## Independent reviewer (P3-06)
+
+```
+ReviewRequest(package: EvidencePackage, constraints: C1..Cn)      (both slots pending)
+IndependentReviewer.review(request, implementer)
+  check_independence ──> repo clean and at package HEAD ──> render_review_prompt(nonce)
+  ──> build_reviewer_argv (claude plan / codex read-only) ──> AgentInvocation.issue(L3, lease)
+  ──> AgentRunner.run(limits with explicit timeout; worktree --detach at HEAD)
+  ──> repo HEAD/status unchanged; worktree diff and status --ignored empty
+  ──> parse_review_output: run checks ──> one nonce block ──> strict JSON, key order, schema
+      ──> ReviewVerdict decision table ──> digest, constraints, missing evidence, verify
+  ──> accepted: apply_verdict -> EvidencePackage v2 with filled slots
+      rejected: RejectionReason, slots stay pending
+  ──> ReviewRecord ──> evidence/reviews/<record_id>.json (0600, atomic)
+ReviewGatedStepExecutor (P3-03 StepExecutor)
+  implementer(brief) ──> PASSED? ──> evidence_source() ──> review
+  approve: PASSED | edit: FAILED (FixBrief next round) | otherwise: BLOCKED review:escalated:*
+```
+
+- Only `approve` completes a loop step; escalations repeat a fixed fingerprint so the
+  `stagnation` breaker halts the loop (ADR 0007).
 
 ## Extension points
 

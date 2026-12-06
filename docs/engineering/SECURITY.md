@@ -143,6 +143,32 @@ part 2) is the only path from an argv to an agent process:
   truncated; a run record that still holds a redactable string cannot be created. Records are
   written with mode 0600; log lines carry no output and no argument value.
 
+## Independent reviewer (P3-06)
+
+`harness.review` ([ADR 0007](../architecture/ADR/0007-independent-reviewer.md)) decides
+completion, so a compromised or confused reviewer must not be able to approve or write:
+
+- The reviewer receives only the evidence package and the binding constraints. Every
+  artifact is one ASCII-escaped JSON line inside fences carrying a 128-bit nonce drawn after
+  the package is sealed; the verdict must sit in exactly one nonce-marked block, so evidence
+  cannot forge a verdict and an echoed prompt never forms one.
+- The output is parsed fail-closed: duplicate keys, `NaN`, wrong key order (justification
+  after a verdict), schema or length violations, a wrong digest echo, an inconsistent
+  decision, a `pass` despite missing evidence, `approve` with a failing `verify.sh`, a
+  secret in the output (counted by the run's redaction), truncation and timeouts are all
+  rejected with an explicit `RejectionReason`. A verdict is never rewritten, and a rejected
+  output leaves the review slots pending.
+- The reviewer runs through the P3-05 runner only, in a new session, with a read-only argv
+  built in code (`claude --permission-mode plan`, `codex exec --sandbox read-only`) and a
+  mandatory timeout. `gemini` has no cataloged read-only mode and cannot review in v1. The
+  repository must be clean and at the package HEAD before and after the run, and any change
+  in the reviewer's worktree (tracked, untracked or ignored, or a commit) rejects the review.
+- Review records are written atomically with mode 0600 under `evidence/reviews/`; the record
+  id must be 32 lowercase hex characters, the path passes the path gate, and a symlinked
+  directory is refused. Records and log lines hold no unredacted text.
+- Residual risk: repository files the reviewer reads are not fenced. Containment relies on the
+  read-only flags, the post-run checks and the output contract, not on the model.
+
 ## Skill and manifest contract (P3-07)
 
 The skill and manifest contract ([ADR 0008](../architecture/ADR/0008-skill-manifest-contract.md))
