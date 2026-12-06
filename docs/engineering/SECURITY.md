@@ -139,7 +139,12 @@ part 2) is the only path from an argv to an agent process:
   its own process group with a mandatory timeout; the group receives `SIGTERM`, then
   `SIGKILL`. The run root is removed in `finally` after symlink, containment and marker
   checks, and the worktree entry is pruned; `--force` is never used.
-- Output is scrubbed of every credential value passed, redacted by the P3-04 `Redactor` and
+- `claude` may be given `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, each only if the
+  caller opted into it. If both are opted into, only `ANTHROPIC_API_KEY` is injected, and
+  `CLAUDE_CODE_OAUTH_TOKEN` only when the API key is absent, empty or contains NUL; never
+  both, and never a credential that was not opted into. No other binary receives the token.
+- Output is scrubbed of every credential value passed (including the injected
+  `CLAUDE_CODE_OAUTH_TOKEN`), redacted by the P3-04 `Redactor` and
   truncated; a run record that still holds a redactable string cannot be created. Records are
   written with mode 0600; log lines carry no output and no argument value.
 

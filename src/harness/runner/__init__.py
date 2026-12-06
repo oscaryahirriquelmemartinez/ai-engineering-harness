@@ -12,14 +12,17 @@
 
 from harness.runner.capture import AGENT_RUNS_DIR, count_tokens, redact_output, write_run_record
 from harness.runner.env import (
+    CLAUDE_CREDENTIAL_PRECEDENCE,
     CREDENTIAL_ENV,
     FIXED_ENV,
     GIT_HARDENING,
     INVARIANT_ENV,
     PASSTHROUGH_ALLOWED,
     EnvPolicy,
+    ResolvedCredential,
     RunPaths,
     build_env,
+    resolve_claude_credential,
 )
 from harness.runner.gitconfig import (
     ALLOWED_CONFIG_KEYS,
@@ -56,6 +59,7 @@ from harness.runner.sandbox import Sandbox, remove_run_root
 __all__ = [
     "AGENT_RUNS_DIR",
     "ALLOWED_CONFIG_KEYS",
+    "CLAUDE_CREDENTIAL_PRECEDENCE",
     "CREDENTIAL_ENV",
     "FIXED_ENV",
     "GIT_HARDENING",
@@ -76,6 +80,7 @@ __all__ = [
     "PlanLease",
     "PreflightRejectedError",
     "ProcessOutcome",
+    "ResolvedCredential",
     "RunLimits",
     "RunPaths",
     "RunStatus",
@@ -88,6 +93,7 @@ __all__ = [
     "count_tokens",
     "redact_output",
     "remove_run_root",
+    "resolve_claude_credential",
     "run_confined",
     "write_run_record",
 ]
