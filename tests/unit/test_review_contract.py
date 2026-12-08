@@ -74,6 +74,7 @@ from harness.review import (
     render_fix_brief,
     render_review_prompt,
     reviewer_label,
+    unwrap_result_envelope,
     write_review_record,
 )
 from harness.review.gate import FixBrief
@@ -747,7 +748,7 @@ def _lease_context() -> LeaseContext:
                 "--permission-mode",
                 "plan",
                 "--output-format",
-                "text",
+                "json",
                 "--restricted",
                 "--strict-mcp-config",
                 "--setting-sources",
@@ -1083,3 +1084,105 @@ def test_finding_and_item_validation() -> None:
         )
     with pytest.raises(ReviewContractError):
         CannotVerifyItem(slot=ReviewSlotName.QUALITY, item="i" * 501, reason="r")
+
+
+# --- claude --output-format json envelope (fix/review-live-contract) -------------------------
+
+
+def envelope(result: object = None, **changes: Any) -> str:
+    data: dict[str, Any] = {
+        "type": "result",
+        "subtype": "success",
+        "is_error": False,
+        "duration_ms": 41234,
+        "num_turns": 2,
+        "result": wrap(json.dumps(verdict_dict())) if result is None else result,
+        "session_id": "0b7c3a9e-5d1f-4c2a-9e8b-7f6d5c4b3a21",
+        "total_cost_usd": 0.0412,
+        "usage": {
+            "input_tokens": 9,
+            "cache_creation_input_tokens": 4100,
+            "cache_read_input_tokens": 15000,
+            "output_tokens": 812,
+        },
+    }
+    data.update(changes)
+    return json.dumps(data) + "\n"
+
+
+def parse_envelope(stdout: str) -> ReviewVerdict | ReviewRejection:
+    return parse_review_output(observe(stdout, json_envelope=True), REQUEST, NONCE)
+
+
+@pytest.mark.parametrize("indent", [None, 2])
+def test_realistic_claude_envelope_is_unwrapped_and_accepted(indent: int | None) -> None:
+    stdout = json.dumps(json.loads(envelope()), indent=indent)
+    assert '\\"' in stdout
+    assert "\\n" in stdout
+    result = parse_envelope(stdout)
+    assert isinstance(result, ReviewVerdict)
+    assert result.to_dict() == verdict_dict()
+
+
+def test_unwrap_returns_the_result_text() -> None:
+    assert unwrap_result_envelope(envelope("a\nb")) == "a\nb"
+
+
+@pytest.mark.parametrize(
+    ("stdout", "reason"),
+    [
+        (envelope(is_error=True), RejectionReason.RUN_FAILED),
+        (envelope(is_error=True, subtype="error_during_execution"), RejectionReason.RUN_FAILED),
+        (envelope(subtype="error_max_turns"), RejectionReason.RUN_FAILED),
+        (envelope(result=5), RejectionReason.MALFORMED_JSON),
+        (envelope(result=[]), RejectionReason.MALFORMED_JSON),
+        (json.dumps({**json.loads(envelope()), "result": None}), None),
+        (envelope(type="assistant"), RejectionReason.MALFORMED_JSON),
+        (envelope(is_error="false"), RejectionReason.MALFORMED_JSON),
+        (envelope(is_error=0), RejectionReason.MALFORMED_JSON),
+        (envelope() + envelope(), RejectionReason.MALFORMED_JSON),
+        (envelope() + "trailing", RejectionReason.MALFORMED_JSON),
+        (wrap(json.dumps(verdict_dict())), RejectionReason.MALFORMED_JSON),
+        ("", RejectionReason.MALFORMED_JSON),
+        ("[]", RejectionReason.MALFORMED_JSON),
+        ('{"type": "result", "is_error": false, "result": "x", "result": "y"}', None),
+        ('{"type": "result", "is_error": false, "result": NaN}', None),
+    ],
+)
+def test_bad_envelopes_are_rejected_fail_closed(
+    stdout: str, reason: RejectionReason | None
+) -> None:
+    expected = RejectionReason.MALFORMED_JSON if reason is None else reason
+    assert reason_of(parse_envelope(stdout)) is expected
+    assert isinstance(unwrap_result_envelope(stdout), ReviewRejection)
+
+
+@pytest.mark.parametrize("drop", ["result", "is_error", "type"])
+def test_envelope_missing_a_required_key_is_rejected(drop: str) -> None:
+    data = json.loads(envelope())
+    del data[drop]
+    assert reason_of(parse_envelope(json.dumps(data))) is RejectionReason.MALFORMED_JSON
+
+
+def test_envelope_without_subtype_is_accepted() -> None:
+    data = json.loads(envelope())
+    del data["subtype"]
+    assert isinstance(parse_envelope(json.dumps(data)), ReviewVerdict)
+
+
+def test_plain_text_mode_never_unwraps_an_envelope() -> None:
+    result = parse_review_output(observe(envelope()), REQUEST, NONCE)
+    assert reason_of(result) is RejectionReason.NO_VERDICT_BLOCK
+
+
+def test_secret_hidden_by_json_escapes_is_rejected() -> None:
+    token = "ghp_" + "G" * 36
+    stdout = envelope("note " + token + "\n" + wrap(json.dumps(verdict_dict())))
+    hidden = stdout.replace(token, "\\u0067" + token[1:])
+    assert token not in hidden
+    assert reason_of(parse_envelope(hidden)) is RejectionReason.SECRET_IN_OUTPUT
+
+
+def test_json_envelope_flag_must_be_bool() -> None:
+    with pytest.raises(TypeError, match="json_envelope"):
+        observe("x", json_envelope=1)

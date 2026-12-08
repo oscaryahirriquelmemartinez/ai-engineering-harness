@@ -14,8 +14,9 @@
    with the allowlisted environment, its own process group and the hard timeout;
 8. in ``finally``: removes the sandbox and prunes the worktree entry, then settles the
    lease with the measured tokens and time;
-9. builds a redacted ``AgentRunRecord``, writes it to ``evidence/agent-runs/`` and logs a
-   one-line JSON summary that holds no argv value and no output.
+9. builds a redacted ``AgentRunRecord``, writes it to ``evidence/agent-runs/`` under the
+   records root (``RunnerConfig.records_root``, or the repository root when it is ``None``)
+   and logs a one-line JSON summary that holds no argv value and no output.
 
 ``AgentStepExecutor`` adapts it to the P3-03 ``StepExecutor`` protocol and clamps each run's
 token limit to what the loop's ``BreakerConfig`` budget still allows.
@@ -47,7 +48,12 @@ from harness.loop.state import (
     load_ledger,
 )
 from harness.policy import Decision, LeaseContext, Verdict, evaluate
-from harness.runner.capture import count_tokens, redact_output, write_run_record
+from harness.runner.capture import (
+    check_records_root,
+    count_tokens,
+    redact_output,
+    write_run_record,
+)
 from harness.runner.env import EnvPolicy, RunPaths, build_env, secret_values
 from harness.runner.git import ConfinedGit
 from harness.runner.gitconfig import preflight_repository
@@ -79,7 +85,13 @@ _NO_HOME: Final[Path] = Path("/nonexistent/harness-runner-home")
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RunnerConfig:
-    """Where and for which plan the runner works, and what it may take from the host."""
+    """Where and for which plan the runner works, and what it may take from the host.
+
+    ``records_root`` is where run records are written (``<records_root>/evidence/...``);
+    ``None`` keeps the repository root. A separate root lets a caller keep audit records out
+    of the audited worktree; it must be absolute, existing, symlink-free and outside
+    ``run_root_parent``.
+    """
 
     repo_root: Path
     run_root_parent: Path
@@ -88,6 +100,7 @@ class RunnerConfig:
     env_policy: EnvPolicy
     base_revision: str = "HEAD"
     write_records: bool = True
+    records_root: Path | None = None
 
     def __post_init__(self) -> None:
         """Require absolute, existing, separate directories and a safe base revision."""
@@ -106,6 +119,14 @@ class RunnerConfig:
             raise ValueError("RunnerConfig.base_revision is not a safe revision")
         if type(self.write_records) is not bool:
             raise TypeError("RunnerConfig.write_records must be bool")
+        records = check_records_root(self.records_root, "RunnerConfig")
+        if records is not None and (records == parent or parent in records.parents):
+            raise ValueError("RunnerConfig.records_root must not be inside run_root_parent")
+
+    @property
+    def records_base(self) -> Path:
+        """Where records are written: ``records_root``, or ``repo_root`` when it is ``None``."""
+        return self.repo_root if self.records_root is None else self.records_root
 
 
 def _resolve_executable(name: str, config: RunnerConfig) -> Path:
@@ -350,7 +371,7 @@ class AgentRunner:
             cleanup=report,
         )
         if self._config.write_records:
-            write_run_record(record, self._config.repo_root)
+            write_run_record(record, self._config.records_base)
         self._log(record)
         return record
 

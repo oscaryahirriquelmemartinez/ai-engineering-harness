@@ -256,14 +256,21 @@ against the base are captured.
 
 Output is scrubbed of every credential and passthrough value the run received, redacted by
 the P3-04 `Redactor` (repository and run root become `<repo>` and `<run>`), normalized and
-cut to its last 100,000 characters. Tokens are summed from `usage.input_tokens` and
-`usage.output_tokens` in JSON output lines; when none are reported the full
+cut to its last 100,000 characters. Tokens are summed from each `usage` object with
+integer `input_tokens` and `output_tokens`, plus `cache_creation_input_tokens` and
+`cache_read_input_tokens` when present (prompt-cache tokens are processed tokens; a present
+key that is not an `int >= 0` voids that `usage`). The output is read first as one JSON
+document (`claude --output-format json`, single-line or pretty-printed), otherwise as JSON
+lines (`stream-json`, `codex exec --json`); when no usage is reported the full
 `RunLimits.max_tokens` is charged. `AgentRunRecord` (schema 1.0.0: run id, status,
 `timed_out`, exit code or signal, duration, limits, `policy_version`, `approval_source`,
 `lease_id`, the argv receipt without values, the cleanup decision, redacted output with
 truncation flags and redaction counts, tokens, base and head commits, diff, cleanup report)
 cannot be constructed while `find_unredacted` finds anything. It is written atomically with
-mode 0600 to `evidence/agent-runs/<run_id>.json`, and one JSON summary line without output
+mode 0600 to `evidence/agent-runs/<run_id>.json` under the records root
+(`RunnerConfig.records_root`: an absolute, existing, symlink-free directory outside
+`run_root_parent`; `None` means the repository root), whose real path must be exactly
+`<records root>/evidence/agent-runs`, and one JSON summary line without output
 or argv values goes to the `harness.runner` logger. Integrating these records into the
 P3-04 evidence package is left to a later change.
 

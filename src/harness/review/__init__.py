@@ -56,6 +56,7 @@ from harness.review.parse import (
     extract_verdict_block,
     parse_review_output,
     parse_verdict_json,
+    unwrap_result_envelope,
 )
 from harness.review.prompt import PROMPT_BUDGET_CHARS, render_review_prompt
 from harness.review.record import (
@@ -127,5 +128,6 @@ __all__ = [
     "render_fix_brief",
     "render_review_prompt",
     "reviewer_label",
+    "unwrap_result_envelope",
     "write_review_record",
 ]

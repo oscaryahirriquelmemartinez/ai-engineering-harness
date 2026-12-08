@@ -8,6 +8,7 @@ scenario from a state directory whose absolute path is written into it at creati
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import shutil
@@ -45,6 +46,7 @@ from harness.review import (
     ImplementerProfile,
     IndependentReviewer,
     RejectionReason,
+    ReviewContractError,
     ReviewDecision,
     ReviewerConfig,
     ReviewerProfile,
@@ -69,6 +71,9 @@ PRIVATE_MODE = 0o600
 IMPLEMENTER = ImplementerProfile(binary=CliBinary.CODEX, model="impl-model")
 CONSTRAINTS = (BindingConstraint(id="C1", text="README says hello world."),)
 IMPL_TOKENS = 7
+STUB_TOKENS = 11 + 23 + 37 + 29
+"""What the stub's ``claude`` JSON envelope reports: input, both cache counts and output."""
+GITIGNORE = "/evidence/\n*.log\n"
 
 STUB = textwrap.dedent(
     """\
@@ -77,6 +82,30 @@ STUB = textwrap.dedent(
     STATE = {state!r}
     REPO = {repo!r}
     prompt = sys.argv[-1]
+    flags = sys.argv[1:-1]
+    JSON_OUT = "--output-format" in flags and flags[flags.index("--output-format") + 1] == "json"
+    CHUNKS = []
+    ENVELOPE = {{
+        "type": "result", "subtype": "success", "is_error": False, "num_turns": 2,
+        "session_id": "0b7c3a9e-5d1f-4c2a-9e8b-7f6d5c4b3a21", "total_cost_usd": 0.0123,
+        "usage": {{"input_tokens": 11, "cache_creation_input_tokens": 23,
+                   "cache_read_input_tokens": 37, "output_tokens": 29,
+                   "service_tier": "standard"}},
+    }}
+    INDENT = [None]
+
+    def out(text):
+        CHUNKS.append(text)
+
+    def finish(code=0):
+        text = "\\n".join(CHUNKS)
+        if JSON_OUT:
+            ENVELOPE.setdefault("result", text)
+            print(json.dumps(ENVELOPE, indent=INDENT[0]))
+        elif CHUNKS:
+            print(text)
+        sys.exit(code)
+
     with open(os.path.join(STATE, "argv.json"), "w") as handle:
         json.dump(sys.argv[1:], handle)
     scenario = open(os.path.join(STATE, "scenario")).read().strip()
@@ -114,21 +143,33 @@ STUB = textwrap.dedent(
     if scenario == "sleep":
         time.sleep(600)
     elif scenario == "fail":
-        sys.exit(3)
+        finish(3)
     elif scenario == "echo":
-        print(prompt)
-        sys.exit(0)
+        out(prompt)
+        finish()
     elif scenario == "malformed":
-        print(block("{{not json"))
-        sys.exit(0)
+        out(block("{{not json"))
+        finish()
     elif scenario == "two":
-        print(block(verdict("approve")))
+        out(block(verdict("approve")))
+        out(block(verdict("approve")))
+        finish()
+    elif scenario == "flood":
+        out("x" * 150000)
+    elif scenario == "secret":
+        out("token {github}")
+    elif scenario == "envelope_error":
+        ENVELOPE.update(is_error=True, subtype="error_during_execution")
+    elif scenario == "envelope_no_result":
+        ENVELOPE["result"] = None
+    elif scenario == "envelope_not_json":
         print(block(verdict("approve")))
         sys.exit(0)
-    elif scenario == "flood":
-        print("x" * 150000)
-    elif scenario == "secret":
-        print("token {github}")
+    elif scenario == "pretty":
+        INDENT[0] = 2
+    elif scenario == "create_evidence":
+        os.makedirs(os.path.join("evidence", "agent-runs"), exist_ok=True)
+        open(os.path.join("evidence", "agent-runs", "planted.json"), "w").close()
     elif scenario == "edit_file":
         with open("README.md", "a") as handle:
             handle.write("tampered\\n")
@@ -144,7 +185,8 @@ STUB = textwrap.dedent(
         git("commit", "-q", "-am", "reviewer commit")
     elif scenario == "touch_repo":
         open(os.path.join(REPO, "planted.txt"), "w").close()
-    print(block(verdict("edit" if scenario == "edit" else "approve")))
+    out(block(verdict("edit" if scenario == "edit" else "approve")))
+    finish()
     """
 )
 
@@ -212,12 +254,14 @@ class World:
         profile: ReviewerProfile | None = None,
         limits: RunLimits = LIMITS,
         clock: FixedClock | None = None,
+        records_root: Path | None = None,
     ) -> IndependentReviewer:
         config = ReviewerConfig(
             runner_config=self.runner_config,
             lease=self.lease,
             profile=profile or ReviewerProfile(binary=CliBinary.CLAUDE, model="review-model"),
             limits=limits,
+            records_root=records_root,
         )
         return IndependentReviewer(
             config,
@@ -243,13 +287,15 @@ class World:
         assert _git(self.repo, "worktree", "list", "--porcelain").count("worktree ") == 1
 
 
-def build_world(tmp_path: Path) -> World:
+def build_world(
+    tmp_path: Path, *, gitignore: str = GITIGNORE, records_root: Path | None = None
+) -> World:
     tmp = tmp_path.resolve()
     repo, runs, state, bindir = tmp / "repo", tmp / "runs", tmp / "state", tmp / "bin"
     for path in (repo, runs, state, bindir):
         path.mkdir()
     _git(repo, "init", "-q", "-b", "main")
-    (repo / ".gitignore").write_text("/evidence/\n*.log\n")
+    (repo / ".gitignore").write_text(gitignore)
     (repo / "README.md").write_text("hello\n")
     _git(repo, "add", ".gitignore", "README.md")
     _git(repo, "commit", "-q", "-m", "init")
@@ -288,6 +334,7 @@ def build_world(tmp_path: Path) -> World:
         lease_dir=tmp / "leases",
         plan=PLAN,
         env_policy=EnvPolicy(search_path=(bindir, git_dir, Path("/usr/bin"), Path("/bin"))),
+        records_root=records_root,
     )
     return World(tmp, repo, runs, state, bindir, base, head, lease, runner_config)
 
@@ -317,7 +364,8 @@ def test_accepted_review_fills_slots_and_writes_a_private_record(world: World) -
     assert stat.S_IMODE(outcome.record_path.stat().st_mode) == PRIVATE_MODE
     assert load_review_record(world.repo, outcome.record_id) == outcome.record
     assert outcome.record.reviewed_package_digest == reviewed.package_digest
-    assert outcome.tokens_used == LIMITS.max_tokens
+    assert outcome.tokens_used == STUB_TOKENS
+    assert outcome.run.tokens_measured
     assert find_unredacted(outcome.record.to_dict()) == ()
     world.assert_clean()
 
@@ -331,7 +379,7 @@ def test_reviewer_receives_only_the_rendered_request_read_only(world: World) -> 
         "--permission-mode",
         "plan",
         "--output-format",
-        "text",
+        "json",
         "--restricted",
         "--strict-mcp-config",
         "--setting-sources",
@@ -353,6 +401,7 @@ def test_codex_reviewer_runs_in_read_only_sandbox(world: World) -> None:
     assert outcome.verdict is not None
     assert outcome.verdict.decision is ReviewDecision.EDIT
     assert world.argv()[:5] == ["exec", "--sandbox", "read-only", "--ask-for-approval", "untrusted"]
+    assert outcome.tokens_used == LIMITS.max_tokens  # plain-text codex: charged in full
 
 
 @pytest.mark.parametrize(
@@ -369,6 +418,10 @@ def test_codex_reviewer_runs_in_read_only_sandbox(world: World) -> None:
         ("create_ignored", RejectionReason.WORKTREE_MODIFIED),
         ("delete_file", RejectionReason.WORKTREE_MODIFIED),
         ("commit", RejectionReason.WORKTREE_MODIFIED),
+        ("create_evidence", RejectionReason.WORKTREE_MODIFIED),
+        ("envelope_error", RejectionReason.RUN_FAILED),
+        ("envelope_no_result", RejectionReason.MALFORMED_JSON),
+        ("envelope_not_json", RejectionReason.MALFORMED_JSON),
     ],
 )
 def test_bad_runs_are_rejected_and_slots_stay_pending(
@@ -506,7 +559,7 @@ def test_gated_loop_completes_through_the_real_reviewer(world: World) -> None:
     assert result.ledger.status is LoopStatus.COMPLETED
     attempt = result.ledger.attempts[0]
     assert attempt.state_fingerprint.startswith(APPROVE_PREFIX)
-    assert attempt.tokens_used == IMPL_TOKENS + LIMITS.max_tokens
+    assert attempt.tokens_used == IMPL_TOKENS + STUB_TOKENS
     world.assert_clean()
 
 
@@ -542,3 +595,90 @@ def test_parse_status_tolerates_truncated_rename_entries(
     output: str, expected: tuple[str, ...]
 ) -> None:
     assert _parse_status(output) == expected
+
+
+# --- records outside the audited worktree, JSON envelope (fix/review-live-contract) -------
+
+
+def _record_paths(root: Path, outcome: ReviewOutcome) -> tuple[Path, Path]:
+    name = f"{outcome.record_id}.json"
+    return root / "evidence" / "agent-runs" / name, root / "evidence" / "reviews" / name
+
+
+def test_pretty_printed_envelope_is_accepted_and_measured(world: World) -> None:
+    outcome = world.review("pretty")
+    assert outcome.status is ReviewStatus.ACCEPTED
+    assert outcome.tokens_used == STUB_TOKENS
+    world.assert_clean()
+
+
+def test_own_run_record_does_not_count_as_a_modification(tmp_path: Path) -> None:
+    world = build_world(tmp_path, gitignore="*.log\n")
+    outcome = world.review("approve")
+    assert outcome.status is ReviewStatus.ACCEPTED, outcome.rejection
+    run_path, review_path = _record_paths(world.repo, outcome)
+    assert stat.S_IMODE(run_path.stat().st_mode) == PRIVATE_MODE
+    assert outcome.record_path == review_path
+    # Without a separate records root the records now dirty the audited repository.
+    second = world.review("approve")
+    _refused(second, RejectionReason.WORKTREE_NOT_READY)
+
+
+@pytest.mark.parametrize("owner", ["runner", "reviewer"])
+def test_records_root_outside_the_repository_allows_consecutive_rounds(
+    tmp_path: Path, owner: str
+) -> None:
+    records = tmp_path.resolve() / "records"
+    records.mkdir()
+    on_runner = records if owner == "runner" else None
+    world = build_world(tmp_path, gitignore="*.log\n", records_root=on_runner)
+    on_reviewer = records if owner == "reviewer" else None
+    outcomes = [world.review("approve", records_root=on_reviewer) for _ in range(2)]
+    assert [o.status for o in outcomes] == [ReviewStatus.ACCEPTED] * 2
+    assert outcomes[0].record_id != outcomes[1].record_id
+    for outcome in outcomes:
+        assert outcome.tokens_used == STUB_TOKENS
+        run_path, review_path = _record_paths(records, outcome)
+        assert outcome.record_path == review_path
+        for path in (run_path, review_path):
+            assert stat.S_IMODE(path.stat().st_mode) == PRIVATE_MODE
+        assert json.loads(run_path.read_text())["run_id"] == outcome.record_id
+        assert load_review_record(records, outcome.record_id) == outcome.record
+    assert not (world.repo / "evidence").exists()
+    world.assert_clean()
+
+
+def test_reviewer_writing_evidence_in_an_unignored_repo_is_still_modified(
+    tmp_path: Path,
+) -> None:
+    records = tmp_path.resolve() / "records"
+    records.mkdir()
+    world = build_world(tmp_path, gitignore="*.log\n", records_root=records)
+    outcome = world.review("create_evidence")
+    assert outcome.rejection is not None
+    assert outcome.rejection.reason is RejectionReason.WORKTREE_MODIFIED
+    world.assert_clean()
+
+
+def test_symlinked_records_root_is_refused(world: World) -> None:
+    real = world.tmp / "real-records"
+    real.mkdir()
+    link = world.tmp / "records-link"
+    link.symlink_to(real, target_is_directory=True)
+    for bad in (link, link / "nested", Path("relative"), world.tmp / "missing", world.runs):
+        with pytest.raises(ValueError, match="records_root"):
+            dataclasses.replace(world.runner_config, records_root=bad)
+    for bad in (link, Path("relative"), world.tmp / "missing"):
+        with pytest.raises(ReviewContractError, match="records_root"):
+            world.reviewer(records_root=bad)
+    assert list(real.iterdir()) == []
+
+
+def test_symlinked_agent_runs_dir_in_records_root_fails_closed(world: World) -> None:
+    records, outside = world.tmp / "records", world.tmp / "outside"
+    (records / "evidence").mkdir(parents=True)
+    outside.mkdir()
+    (records / "evidence" / "agent-runs").symlink_to(outside, target_is_directory=True)
+    outcome = world.review("approve", records_root=records)
+    _refused(outcome, RejectionReason.RUNNER_ERROR)
+    assert list(outside.iterdir()) == []
