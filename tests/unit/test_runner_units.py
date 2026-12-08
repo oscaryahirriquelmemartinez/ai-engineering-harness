@@ -40,7 +40,7 @@ from harness.runner import (
     remove_run_root,
     resolve_claude_credential,
 )
-from harness.runner.capture import write_json_atomic
+from harness.runner.capture import check_records_root, write_json_atomic
 from harness.runner.env import secret_values
 from harness.runner.gitconfig import parse_config_list
 from harness.runner.sandbox import MARKER_NAME, RUN_ROOT_PREFIX
@@ -584,6 +584,66 @@ def test_redact_output_keeps_the_tail_when_cut() -> None:
 )
 def test_count_tokens(stdout: bytes, tokens: int | None) -> None:
     assert count_tokens(stdout) == tokens
+
+
+CLAUDE_ENVELOPE: dict[str, Any] = {
+    "type": "result",
+    "subtype": "success",
+    "is_error": False,
+    "duration_ms": 51234,
+    "num_turns": 3,
+    "result": 'Reasoning "quoted".\nBEGIN-X\n{"a": 1}\nEND-X',
+    "session_id": "0b7c3a9e-5d1f-4c2a-9e8b-7f6d5c4b3a21",
+    "total_cost_usd": 0.08123,
+    "usage": {
+        "input_tokens": 12,
+        "cache_creation_input_tokens": 8123,
+        "cache_read_input_tokens": 20456,
+        "output_tokens": 987,
+        "server_tool_use": {"web_search_requests": 0},
+        "service_tier": "standard",
+        "cache_creation": {"ephemeral_1h_input_tokens": 0, "ephemeral_5m_input_tokens": 8123},
+    },
+    "modelUsage": {"claude-x": {"inputTokens": 1, "outputTokens": 1}},
+    "permission_denials": [],
+}
+CLAUDE_ENVELOPE_TOKENS = 12 + 8123 + 20456 + 987
+
+
+@pytest.mark.parametrize("indent", [None, 2])
+def test_count_tokens_reads_the_claude_json_envelope(indent: int | None) -> None:
+    stdout = (json.dumps(CLAUDE_ENVELOPE, indent=indent) + "\n").encode()
+    assert (b"\n" in stdout.strip()) is (indent is not None)
+    assert count_tokens(stdout) == CLAUDE_ENVELOPE_TOKENS
+
+
+@pytest.mark.parametrize(
+    ("usage", "tokens"),
+    [
+        ({"input_tokens": 1, "output_tokens": 2, "cache_read_input_tokens": 3}, 6),
+        ({"input_tokens": 1, "output_tokens": 2, "cache_creation_input_tokens": 4}, 7),
+        ({"input_tokens": 1, "output_tokens": 2, "cache_read_input_tokens": None}, None),
+        ({"input_tokens": 1, "output_tokens": 2, "cache_read_input_tokens": "3"}, None),
+        ({"input_tokens": 1, "output_tokens": 2, "cache_read_input_tokens": True}, None),
+        ({"input_tokens": 1, "output_tokens": 2, "cache_read_input_tokens": -3}, None),
+        ({"input_tokens": -1, "output_tokens": 2}, None),
+        ({"cache_read_input_tokens": 3, "output_tokens": 2}, None),
+    ],
+)
+def test_count_tokens_cache_keys_are_strict(usage: dict[str, Any], tokens: int | None) -> None:
+    assert count_tokens(json.dumps({"type": "result", "usage": usage}).encode()) == tokens
+
+
+def test_check_records_root(tmp_path: Path) -> None:
+    real = tmp_path.resolve() / "records"
+    real.mkdir()
+    link = tmp_path.resolve() / "link"
+    link.symlink_to(real, target_is_directory=True)
+    assert check_records_root(None, "X") is None
+    assert check_records_root(real, "X") == real
+    for bad in (link, link / "sub", Path("rel"), real / "missing", str(real)):
+        with pytest.raises(ValueError, match=r"X\.records_root"):
+            check_records_root(bad, "X")
 
 
 def test_write_json_atomic_is_private(tmp_path: Path) -> None:

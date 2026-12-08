@@ -7,12 +7,20 @@ this fixed order and the first failure wins:
 1. the run: ``timed_out`` and any other non-``completed`` status, truncated output, a secret
    the run's redaction had to remove, an unclean sandbox, the wrong base, any change to the
    worktree or repository (``worktree_modified``) and a reused session id;
-2. the block: exactly one ``BEGIN``/``END`` pair carrying this review's nonce, each alone on
+2. the envelope: when the run asked ``claude`` for ``--output-format json``
+   (``ReviewerObservation.json_envelope``), stdout must be one strict JSON object with
+   ``"type": "result"``, ``"is_error": false``, a ``"subtype"`` of ``"success"`` when present,
+   and a ``str`` ``"result"``; only that text is searched (``unwrap_result_envelope``).
+   A malformed envelope is ``malformed_json`` and an error result is ``run_failed``; there is
+   never a fallback to the raw text. The decoded text is redacted again, because JSON
+   escapes can hide a secret from the runner's redaction (``secret_in_output``). Plain-text
+   runs (``codex``) skip this step;
+3. the block: exactly one ``BEGIN``/``END`` pair carrying this review's nonce, each alone on
    its line, at most ``MAX_BLOCK_BYTES``;
-3. the JSON: ``load_json_strict`` (its ``object_pairs_hook`` rejects duplicate keys; ``NaN``,
+4. the JSON: ``load_json_strict`` (its ``object_pairs_hook`` rejects duplicate keys; ``NaN``,
    ``Infinity`` and invalid UTF-8 are rejected too), exact key order (justification before
    the verdicts, rationale before each verdict), ``review_verdict.schema.json``;
-4. the contract: ``ReviewVerdict`` construction (bounds, ids, per-slot rules, decision table,
+5. the contract: ``ReviewVerdict`` construction (bounds, ids, per-slot rules, decision table,
    redaction) and ``check_verdict_against_request`` (digest echo, constraint ids, missing
    evidence, failing ``verify.sh``).
 
@@ -21,6 +29,7 @@ Rejection details are fixed strings: no agent output ever reaches them.
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import cache
@@ -28,8 +37,10 @@ from importlib import resources
 from types import MappingProxyType
 from typing import Any, Final
 
+from harness.agents import CliBinary
 from harness.evidence.errors import EvidenceSchemaError
 from harness.evidence.package import FileChange
+from harness.evidence.redaction import Redactor
 from harness.evidence.schema import load_json_strict, validate
 from harness.review.model import (
     SLOT_KEY_ORDER,
@@ -52,6 +63,7 @@ __all__ = [
     "extract_verdict_block",
     "parse_review_output",
     "parse_verdict_json",
+    "unwrap_result_envelope",
     "verdict_schema",
 ]
 
@@ -80,7 +92,9 @@ class ReviewerObservation:
     """What the harness observed about one reviewer run (already redacted by the runner).
 
     ``repo_unchanged`` is the reviewer's own check that the repository HEAD and
-    ``git status --porcelain`` were identical before and after the run.
+    ``git status --porcelain`` were identical before and after the run. ``json_envelope``
+    says that ``stdout`` must be a ``claude --output-format json`` result object (default
+    ``False``: plain text).
     """
 
     run_id: str
@@ -93,12 +107,13 @@ class ReviewerObservation:
     head_after: str | None
     diff: tuple[FileChange, ...]
     repo_unchanged: bool
+    json_envelope: bool = False
 
     def __post_init__(self) -> None:
         """Reject mistyped observations."""
         if type(self.status) is not RunStatus or type(self.stdout) is not str:
             raise TypeError("ReviewerObservation.status/stdout have the wrong type")
-        for name in ("output_truncated", "cleanup_clean", "repo_unchanged"):
+        for name in ("output_truncated", "cleanup_clean", "repo_unchanged", "json_envelope"):
             if type(getattr(self, name)) is not bool:
                 raise TypeError(f"ReviewerObservation.{name} must be bool")
         if type(self.secret_redactions) is not int or self.secret_redactions < 0:
@@ -108,9 +123,14 @@ class ReviewerObservation:
 
     @classmethod
     def from_record(cls, record: AgentRunRecord, *, repo_unchanged: bool) -> ReviewerObservation:
-        """Observe a redacted ``AgentRunRecord``."""
+        """Observe a redacted ``AgentRunRecord``.
+
+        ``json_envelope`` is derived from the run's own allowed argv: a ``claude`` run that
+        passed ``--output-format json`` must produce the JSON result envelope.
+        """
         if type(record) is not AgentRunRecord:
             raise TypeError("from_record needs an AgentRunRecord")
+        evaluation = record.evaluation
         return cls(
             run_id=record.run_id,
             status=record.status,
@@ -122,7 +142,16 @@ class ReviewerObservation:
             head_after=record.head_after,
             diff=record.diff,
             repo_unchanged=repo_unchanged,
+            json_envelope=evaluation.binary is CliBinary.CLAUDE and _requests_json(evaluation.argv),
         )
+
+
+def _requests_json(argv: tuple[str, ...]) -> bool:
+    """Whether ``argv`` (prompt last) passes ``--output-format json``."""
+    flags = argv[:-1]
+    return "--output-format=json" in flags or any(
+        flag == "--output-format" and value == "json" for flag, value in itertools.pairwise(flags)
+    )
 
 
 def _reject(reason: RejectionReason, detail: str) -> ReviewRejection:
@@ -173,6 +202,45 @@ def _check_run(
         if failed:
             return _reject(reason, detail)
     return None
+
+
+def unwrap_result_envelope(stdout: str) -> str | ReviewRejection:
+    """Return the ``result`` text of a ``claude --output-format json`` envelope, fail-closed.
+
+    The whole of ``stdout`` must be one strict JSON object (no duplicate keys, ``NaN`` or
+    trailing data) with ``"type": "result"``, ``"is_error": false``, a ``"subtype"`` of
+    ``"success"`` when present, and a ``str`` ``"result"``. Anything else is rejected.
+    """
+    try:
+        raw: object = load_json_strict(stdout.strip().encode("utf-8"))
+    except EvidenceSchemaError:
+        return _reject(RejectionReason.MALFORMED_JSON, "reviewer output is not a JSON envelope")
+    if type(raw) is not dict or raw.get("type") != "result":
+        return _reject(RejectionReason.MALFORMED_JSON, "reviewer output is not a result envelope")
+    if type(raw.get("is_error")) is not bool:
+        return _reject(RejectionReason.MALFORMED_JSON, "reviewer output is not a result envelope")
+    if raw["is_error"] or raw.get("subtype", "success") != "success":
+        return _reject(RejectionReason.RUN_FAILED, "reviewer CLI reported an error result")
+    result = raw.get("result")
+    if type(result) is not str:
+        return _reject(RejectionReason.MALFORMED_JSON, "reviewer envelope has no text result")
+    return result
+
+
+def _review_text(observation: ReviewerObservation) -> str | ReviewRejection:
+    """The text to search for the verdict block: plain stdout, or the unwrapped envelope."""
+    if not observation.json_envelope:
+        return observation.stdout
+    unwrapped = unwrap_result_envelope(observation.stdout)
+    if isinstance(unwrapped, ReviewRejection):
+        return unwrapped
+    redacted = Redactor().redact_text(unwrapped)
+    if redacted.counts.secret:
+        return _reject(
+            RejectionReason.SECRET_IN_OUTPUT,
+            "reviewer output contained a secret that had to be redacted",
+        )
+    return redacted.text
 
 
 def extract_verdict_block(stdout: str, nonce: str) -> str | ReviewRejection:
@@ -261,7 +329,10 @@ def parse_review_output(
     rejected = _check_run(observation, request.package.head_sha, sessions)
     if rejected is not None:
         return rejected
-    body = extract_verdict_block(observation.stdout, nonce)
+    text = _review_text(observation)
+    if isinstance(text, ReviewRejection):
+        return text
+    body = extract_verdict_block(text, nonce)
     if isinstance(body, ReviewRejection):
         return body
     verdict = parse_verdict_json(body)

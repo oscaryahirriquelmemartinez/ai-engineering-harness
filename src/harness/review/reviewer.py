@@ -11,12 +11,18 @@
    ``AgentInvocation.issue`` at Level 3 under the plan lease (``invocation_denied``);
 5. ``AgentRunner.run`` runs it with the configured, mandatory ``RunLimits`` (explicit
    timeout) in a fresh sandbox whose detached worktree is the package HEAD
-   (``runner_error`` if the runner refuses or fails);
+   (``runner_error`` if the runner refuses or fails); the runner itself writes nothing;
 6. the repository HEAD and status must be identical after the run, and the sandbox worktree
-   must hold no tracked, untracked or ignored change (``worktree_modified``);
+   must hold no tracked, untracked or ignored change (``worktree_modified``); only after
+   that measurement is the ``AgentRunRecord`` written (when ``runner_config.write_records``),
+   so the harness's own record can never look like a reviewer modification;
 7. ``parse_review_output`` accepts or rejects the output; an accepted verdict fills the
    review slots of a new package (``apply_verdict``), a rejected one leaves them pending;
 8. the ``ReviewRecord`` is written atomically and one JSON line without agent text is logged.
+
+Records go under ``evidence/`` of the records root: ``ReviewerConfig.records_root``, else
+``RunnerConfig.records_root``, else the repository root. A root outside the repository keeps
+a multi-round review from dirtying the worktree it audits (``worktree_not_ready``).
 """
 
 from __future__ import annotations
@@ -58,6 +64,7 @@ from harness.review.model import (
 from harness.review.parse import ReviewerObservation, parse_review_output
 from harness.review.prompt import render_review_prompt
 from harness.review.record import ReviewRecord, write_review_record
+from harness.runner.capture import check_records_root, write_run_record
 from harness.runner.env import RunPaths, build_env
 from harness.runner.git import ConfinedGit
 from harness.runner.lease import PlanLease
@@ -91,8 +98,9 @@ def build_reviewer_argv(profile: ReviewerProfile, prompt: str) -> tuple[str, ...
     """Return the fixed read-only argv of ``profile`` for ``prompt``.
 
     ``claude`` runs in ``--permission-mode plan`` with the confinement flags of
-    ``CLAUDE_CONFINEMENT_FLAGS``; ``codex exec`` runs with ``--sandbox read-only``. No other
-    flag can be added by a caller.
+    ``CLAUDE_CONFINEMENT_FLAGS`` and ``--output-format json`` (its result envelope reports
+    token ``usage``; ``parse_review_output`` unwraps it fail-closed); ``codex exec`` runs with
+    ``--sandbox read-only``. No other flag can be added by a caller.
 
     CLI contract (P3-06):
 
@@ -113,7 +121,7 @@ def build_reviewer_argv(profile: ReviewerProfile, prompt: str) -> tuple[str, ...
     if type(profile) is not ReviewerProfile or type(prompt) is not str:
         raise TypeError("build_reviewer_argv needs a ReviewerProfile and a str prompt")
     if profile.binary is CliBinary.CLAUDE:
-        argv = ["claude", "-p", "--permission-mode", "plan", "--output-format", "text"]
+        argv = ["claude", "-p", "--permission-mode", "plan", "--output-format", "json"]
         argv += CLAUDE_CONFINEMENT_FLAGS
         argv += ["--max-turns", str(profile.max_turns)]
         argv += ["--model", profile.model] if profile.model else []
@@ -125,7 +133,12 @@ def build_reviewer_argv(profile: ReviewerProfile, prompt: str) -> tuple[str, ...
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ReviewerConfig:
-    """Everything one reviewer needs; ``limits`` (with its explicit timeout) is mandatory."""
+    """Everything one reviewer needs; ``limits`` (with its explicit timeout) is mandatory.
+
+    ``records_root`` (optional, absolute, existing, symlink-free) overrides where the run
+    and review records are written; ``None`` falls back to ``runner_config.records_root`` and
+    then to the repository root.
+    """
 
     runner_config: RunnerConfig
     lease: PlanLease
@@ -133,6 +146,7 @@ class ReviewerConfig:
     limits: RunLimits
     independence: IndependencePolicy = dataclasses.field(default_factory=IndependencePolicy)
     write_records: bool = True
+    records_root: Path | None = None
 
     def __post_init__(self) -> None:
         """Reject mistyped configuration."""
@@ -147,6 +161,17 @@ class ReviewerConfig:
         for value, expected in checks:
             if type(value) is not expected:
                 raise ReviewContractError(f"ReviewerConfig needs a {expected.__name__}")
+        try:
+            check_records_root(self.records_root, "ReviewerConfig")
+        except ValueError as exc:
+            raise ReviewContractError(str(exc)) from None
+
+    @property
+    def records_base(self) -> Path:
+        """Where records are written (see the class docstring)."""
+        if self.records_root is not None:
+            return self.records_root
+        return self.runner_config.records_base
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -301,19 +326,21 @@ class IndependentReviewer:
                 request, RejectionReason.INVOCATION_DENIED, "reviewer argv was not allowed"
             )
         runner = _ReviewRunner(
-            dataclasses.replace(config.runner_config, base_revision=head),
+            dataclasses.replace(config.runner_config, base_revision=head, write_records=False),
             host_env=self._host_env,
             clock=self._clock,
         )
         try:
             record = runner.run(invocation, limits=config.limits, lease=config.lease)
+            # Measure first: the harness's own run record must never count as a modification.
+            repo_unchanged = self._repo_state() == before
+            if config.runner_config.write_records:
+                write_run_record(record, config.records_base)
         except (RunnerError, PermissionError, ValueError):
             return self._refuse(
                 request, RejectionReason.RUNNER_ERROR, "the runner refused or failed the review"
             )
-        observation = ReviewerObservation.from_record(
-            record, repo_unchanged=self._repo_state() == before
-        )
+        observation = ReviewerObservation.from_record(record, repo_unchanged=repo_unchanged)
         result = parse_review_output(
             observation, request, nonce, prior_sessions=implementer.run_ids
         )
@@ -375,7 +402,7 @@ class IndependentReviewer:
     ) -> ReviewOutcome:
         path = None
         if self._config.write_records:
-            path = write_review_record(record, self._config.runner_config.repo_root)
+            path = write_review_record(record, self._config.records_base)
         summary = {
             "event": "review",
             "record_id": record.record_id,

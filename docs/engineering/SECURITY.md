@@ -172,9 +172,16 @@ completion, so a compromised or confused reviewer must not be able to approve or
   `PYTHONDONTWRITEBYTECODE=1` is always set in the child environment. `gemini` has no cataloged read-only mode and cannot review in v1. The
   repository must be clean and at the package HEAD before and after the run, and any change
   in the reviewer's worktree (tracked, untracked or ignored, or a commit) rejects the review.
-- Review records are written atomically with mode 0600 under `evidence/reviews/`; the record
-  id must be 32 lowercase hex characters, the path passes the path gate, and a symlinked
-  directory is refused. Records and log lines hold no unredacted text.
+- Review records are written atomically with mode 0600 under `evidence/reviews/` of the
+  records root (the repository, or a configured `records_root` that must be absolute,
+  existing and free of symlinks); the record id must be 32 lowercase hex characters, the
+  path passes the path gate, and a symlinked directory is refused. Run records under
+  `evidence/agent-runs/` get the same symlinked-directory check. The reviewer writes its run
+  record only after the post-run repository check, and a reviewer that writes anywhere in
+  its worktree (including `evidence/`) is still `worktree_modified`.
+- `claude` review output is the `--output-format json` envelope, unwrapped fail-closed
+  (malformed or `is_error` envelopes are rejected, never read as plain text) and redacted
+  again after JSON decoding. Records and log lines hold no unredacted text.
 - Residual risk: repository files the reviewer reads are not fenced. Containment relies on the
   read-only flags, the post-run checks and the output contract, not on the model.
 

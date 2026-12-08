@@ -74,6 +74,7 @@ nonce. `parse_review_output` checks, in order, and the first failure is the reje
 | Stage | Rejection reasons |
 |---|---|
 | Run | `timed_out`, `run_failed` (any other status than `completed`), `output_truncated`, `secret_in_output` (the run's redaction removed a secret), `sandbox_not_clean`, `wrong_base`, `worktree_modified`, `session_reuse` |
+| Envelope (`claude` only) | `malformed_json` (stdout is not exactly one strict JSON object with `"type": "result"`, a boolean `is_error` and a string `result`), `run_failed` (`is_error` true, or a `subtype` other than `success`), `secret_in_output` (the decoded `result` still holds a secret, e.g. behind JSON escapes) |
 | Block | `no_verdict_block`, `multiple_verdict_blocks`, `block_too_large` (over 256 KiB) |
 | JSON | `duplicate_key` (the `object_pairs_hook` of `load_json_strict`), `malformed_json` (also `NaN`, `Infinity`), `key_order`, `schema_violation` (schema and length bounds) |
 | Contract | `inconsistent_decision`, `unredacted_content`, `digest_mismatch`, `unknown_constraint`, `pass_with_missing_evidence`, `approve_with_failing_verify` |
@@ -81,6 +82,13 @@ nonce. `parse_review_output` checks, in order, and the first failure is the reje
 The top-level keys must appear exactly as `schema_version, package_digest, justification,
 spec_compliance, quality, findings, cannot_verify, decision`, and each assessment as
 `rationale, verdict`: the justification is mechanically written before every verdict.
+
+`claude` runs with `--output-format json`, so its stdout is the CLI's result envelope
+(`{"type": "result", "is_error": false, "result": "<text>", "usage": {...}, ...}`). When the
+run's own argv asked for it (`ReviewerObservation.json_envelope`, derived by `from_record`),
+the envelope is unwrapped before the block search and only its `result` text is searched;
+a malformed or error envelope is rejected and never falls back to the raw stdout. Plain-text
+output (`codex`, or an observation built without the flag) is searched as is.
 
 ### 4. Decision table (D1)
 
@@ -109,10 +117,12 @@ invariants): the slot verdict is the assessment verdict, the reviewer is
 `<binary>:<model|default>:run-<12 hex>`, findings and CV items become one deterministic line
 each. A rejected output leaves both slots pending. The full verdict, the rejection, the
 request and package digests, the nonce and the prompt digest are kept in a `ReviewRecord`,
-written to `evidence/reviews/<record_id>.json`. The record id is the reviewer's run id (or a
+written to `evidence/reviews/<record_id>.json` under the records root
+(`ReviewerConfig.records_root`, else `RunnerConfig.records_root`, else the repository root;
+absolute, existing and symlink-free). The record id is the reviewer's run id (or a
 random id for a review refused before any process started) and must be exactly 32 lowercase
 hex characters, so it cannot contain `/`, `\` or `..`. The target passes the P3-02 path gate,
-the real path of the directory must be exactly `<repo>/evidence/reviews`, and the write is
+the real path of the directory must be exactly `<records root>/evidence/reviews`, and the write is
 atomic (`mkstemp` in the same directory, mode 0600, `fsync`, `os.replace`).
 
 ### 6. Independence and read-only execution (D3)
@@ -126,7 +136,7 @@ atomic (`mkstemp` in the same directory, mode 0600, `fsync`, `os.replace`).
   binary, or the same binary with a different model, is required; `None` (the CLI default
   model) counts as a model value. `require_distinct_binary` (default `False`) additionally
   refuses the same binary. A violation is `independence_violation`, before anything runs.
-- **Read-only argv, built in code.** `claude -p --permission-mode plan --output-format text
+- **Read-only argv, built in code.** `claude -p --permission-mode plan --output-format json
   --restricted --strict-mcp-config --setting-sources user --disable-slash-commands
   --max-turns N [--model M] <prompt>` or `codex exec --sandbox read-only --ask-for-approval
   untrusted [--model M] <prompt>`. It is issued with `AgentInvocation.issue` at Level 3 under
@@ -142,8 +152,14 @@ atomic (`mkstemp` in the same directory, mode 0600, `fsync`, `os.replace`).
   The reviewer's worktree is detached at the package HEAD (`wrong_base` otherwise). After the
   run, the repository HEAD and status must be identical, the worktree HEAD must be unchanged,
   `git diff --numstat` must be empty, and `git status --ignored` of the worktree must list
-  nothing, so creating, modifying or deleting any file, or committing, is
-  `worktree_modified`.
+  nothing, so creating, modifying or deleting any file (in `evidence/` too), or committing,
+  is `worktree_modified`.
+- **Own records after the check.** The reviewer runs `AgentRunner` with `write_records`
+  off and writes the `AgentRunRecord` itself only after the post-run repository state is
+  measured, so the harness's own record never reads as a reviewer modification. With the
+  default records root (the repository), the records then make the repository dirty for the
+  next round unless `/evidence/` is ignored; a records root outside the repository lets
+  consecutive rounds run against an audited worktree that does not ignore it.
 
 ### 7. Capped fix loop and neutral coordinator (D4)
 
@@ -178,8 +194,9 @@ severities, rendered as a fenced data block (`render_fix_brief`).
   stay valid.
 - Negative: the slot strings are a lossy view; the structured verdict lives in the review
   record.
-- Negative: text output means tokens are not measured, so each review is charged its full
-  `max_tokens`.
+- Positive: `claude` reviews report measured tokens (input, output and prompt-cache) from
+  the JSON envelope instead of being charged their full `max_tokens`; `codex` text output is
+  still charged in full.
 - Negative: `AgentStepExecutor` still marks `PASSED` on its own; loops that need P3-06 must
   wrap the implementer in `ReviewGatedStepExecutor`.
 - Negative: an escalation costs up to `max_stagnant_attempts - 1` empty iterations before
