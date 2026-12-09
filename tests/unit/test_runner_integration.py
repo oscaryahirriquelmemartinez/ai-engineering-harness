@@ -377,6 +377,95 @@ def test_record_is_written_privately_and_logged_without_values(
     assert json.loads(caplog.records[0].getMessage())["status"] == "completed"
 
 
+OAUTH_TOKEN = "sk-ant-oat01-" + "Zq7_Lm2-Xc9vB4nR8tY1wE6uI3oP5aS0dF" * 2 + "-QwErTy12AA"
+OAUTH_FRAGMENT_LEN = 12
+OAUTH_STUB = textwrap.dedent(
+    """\
+    #!{python}
+    import json, os, sys
+    token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "")
+    if not token or "ANTHROPIC_API_KEY" in os.environ:
+        sys.exit(4)
+    envelope = {{
+        "type": "result",
+        "subtype": "success",
+        "is_error": False,
+        "duration_ms": 1234,
+        "duration_api_ms": 1100,
+        "num_turns": 1,
+        "result": "authenticated with " + token + " (embedded:x" + token + "x)",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "total_cost_usd": 0.0123,
+        "usage": {{
+            "input_tokens": 120,
+            "output_tokens": 30,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+        }},
+    }}
+    print(json.dumps(envelope))
+    print("debug: oauth token", token, file=sys.stderr)
+    print("debug: header=Authorization:Bearer" + token + ";", file=sys.stderr)
+    sys.exit(0)
+    """
+)
+
+
+def test_oauth_only_credential_is_scrubbed_end_to_end(world: World) -> None:
+    oauth_bin, records = world.tmp / "oauthbin", world.tmp / "records"
+    oauth_bin.mkdir()
+    records.mkdir()
+    stub = oauth_bin / "claude"
+    stub.write_text(OAUTH_STUB.format(python=sys.executable))
+    stub.chmod(0o755)
+    git_dir = Path(shutil.which("git") or "/usr/bin/git").resolve().parent
+    host_env = {"HOME": str(world.host_home), "CLAUDE_CODE_OAUTH_TOKEN": OAUTH_TOKEN}
+    config = RunnerConfig(
+        repo_root=world.repo,
+        run_root_parent=world.runs,
+        lease_dir=world.tmp / "oauth-leases",
+        plan=PLAN,
+        records_root=records,
+        env_policy=EnvPolicy(
+            search_path=(oauth_bin, git_dir, Path("/usr/bin"), Path("/bin")),
+            credentials=frozenset({"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"}),
+        ),
+    )
+    runner = AgentRunner(config, host_env=host_env, clock=FixedClock())
+    record = runner.run(world.invocation("oauth"), limits=LIMITS, lease=world.lease)
+
+    assert record.status is RunStatus.COMPLETED
+    assert record.exit_code == 0
+    assert record.tokens_measured is True
+    assert record.tokens_used == USAGE_TOKENS
+    fragments = (
+        OAUTH_TOKEN,
+        OAUTH_TOKEN[:OAUTH_FRAGMENT_LEN],
+        OAUTH_TOKEN[-OAUTH_FRAGMENT_LEN:],
+        OAUTH_TOKEN[len("sk-ant-oat01-") :],
+        "sk-ant-oat01",
+    )
+    for fragment in fragments:
+        assert fragment not in record.stdout
+        assert fragment not in record.stderr
+    assert "[REDACTED:secret]" in record.stdout
+    assert "[REDACTED:secret]" in record.stderr
+    assert record.redactions.secret > 0
+
+    path = records / "evidence" / "agent-runs" / f"{record.run_id}.json"
+    assert stat.S_IMODE(path.stat().st_mode) == PRIVATE_MODE
+    written = path.read_text()
+    for fragment in fragments:
+        assert fragment not in written
+    assert find_unredacted(json.loads(written)) == ()
+    assert not (world.repo / "evidence").exists()
+
+    assert record.cleanup.run_root_removed is True
+    assert record.cleanup.worktree_pruned is True
+    assert record.cleanup.errors == ()
+    world.assert_no_leftovers()
+
+
 def test_edits_are_captured_and_read_only_trees_are_removed(world: World) -> None:
     record = world.run("edit")
     assert record.status is RunStatus.COMPLETED
